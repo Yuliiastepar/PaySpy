@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PaySpy</string>
+
+    <string name="nav_report">Prehľad</string>
+    <string name="nav_transactions">Transakcie</string>
+    <string name="nav_cards">Karty</string>
+    <string name="nav_settings">Nastavenia</string>
+
+    <string name="placeholder_report">Prehľad – čoskoro</string>
+    <string name="placeholder_transactions">Transakcie – čoskoro</string>
+    <string name="placeholder_cards">Karty – čoskoro</string>
+    <string name="placeholder_settings">Nastavenia – čoskoro</string>
+</resources>

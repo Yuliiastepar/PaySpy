@@ -1,2 +1,5 @@
 .claude/settings.local.json
 *:Zone.Identifier
+.gradle/
+build/
+local.properties

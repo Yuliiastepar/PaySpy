@@ -1,0 +1,856 @@
+# PaySpy – Implementation Design
+
+*Version 1.1 · 22 November 2026 · Status: ready for implementation*
+*Sources: `docs/design/SPEC.md`, `docs/design/ACCEPTANCE_CRITERIA.md`, `docs/design/PaySpy – Design Document.md` (v1.0). This document supersedes v1.0 for implementation and is self-contained: an implementer must not need any other file except the two source documents it cites.*
+
+> **For the implementing LLM.** The hard decisions are made here. Do not redesign. Follow section 9 (Implementation steps) in order, one step at a time: implement, write the step's tests, run them, then move on. If something cannot be done as written, do the closest faithful thing and record the deviation. Every rule below has a *Basis* tag pointing to the SPEC (S1.1 … S5.3, SPEC §n) or to an acceptance criterion (F1-01 … F9-10, AC §n).
+
+---
+
+## 1. Goal and scope
+
+### 1.1 Problem
+
+> "I have several cards in EUR and UAH, and I need to see where my money goes and how much free money I really have left."
+
+PaySpy is a personal Android app for **one person on one phone**. It records Google Wallet payments automatically from their notifications, lets the user add and edit transactions by hand, converts everything into one base currency (EUR or UAH) with the National Bank of Ukraine (NBU) rate of the payment day, and shows card balances, total free money and a monthly overview.
+
+### 1.2 In scope (MVP)
+
+| Area | SPEC |
+|---|---|
+| Capture of Google Wallet payment notifications, even when the app is closed or after a reboot | S1.1, S1.4 |
+| "Nerozpoznané" (unrecognised) records with raw text, completed by hand | S1.2 |
+| Duplicate protection (same amount, currency and merchant within 120 s) | S1.3 |
+| Manual add, edit and delete of expense, income and transfer | S2.1, S2.2 |
+| Automatic category from merchant rules, editable | S2.3, S5.3 |
+| Transaction list filtered by month, category and card | S2.4 |
+| Original amount plus EUR and UAH snapshots at the NBU rate of the payment day | S2.5 |
+| Cards with initial balance, computed current balance, total free money | S3.1–S3.3 |
+| Monthly overview: income, expenses, balance, pie chart, category list, largest category, average daily expense | S4.1–S4.4 |
+| Settings: notification-access guide and status, base currency EUR/UAH, categories and rules | S5.1–S5.3 |
+
+### 1.3 Out of scope (do not build)
+
+Sign-in, PIN or biometrics, SMS parsing, parsing of bank-app notifications, backup/export/import, limits and alerts, period comparison or yearly views, iOS, Google Play, cloud or accounts, bank APIs, receipt scanning, budgets, savings goals, self-learning categories, deleting cards. *Basis: SPEC §5; card deletion: v1.0 §7 item 4.*
+
+### 1.4 Fixed constraints
+
+- Native Android, **Kotlin + Jetpack Compose, MVVM**, one Gradle module `:app`. *SPEC §4.*
+- No server. All data stays on the phone. The only network traffic is the NBU exchange-rate request. *SPEC §4 Data.*
+- Libraries: Room, DataStore, WorkManager, Retrofit (NBU only), NotificationListenerService. Nothing else at runtime except AndroidX/Compose/Navigation basics, OkHttp (comes with Retrofit) and kotlinx.serialization. **No DI framework, no chart library** (the pie chart is drawn with Compose `Canvas`; Vico is not added because it has no pie chart). *SPEC §4 Technologies ("bez zbytočných knižníc").*
+- **UI language: Slovak only.** All user-visible text goes in `res/values/strings.xml`. No other locales.
+- **minSdk 26**, targetSdk/compileSdk 35.
+- Distribution: a signed APK installed with `adb`. Not Google Play. *SPEC §4.*
+
+### 1.5 Decisions made for this version (resolving open questions)
+
+| # | Question | Decision |
+|---|---|---|
+| D1 | UI language | Slovak only. |
+| D2 | F3-03 vs F3-08 contradiction | A EUR transaction with base EUR makes **no NBU request while it is being saved**. Its base amount equals the original. Its UAH snapshot and `rate_x10000` are filled from a **cached exact-date** NBU rate if one exists, otherwise left empty and filled later by the background sync. F3-03's "stored rate = 1,0000" is **superseded** (see the amended F3-03 in section 8). |
+| D3 | minSdk | 26 (Android 8.0). |
+| D4 | Real notification samples | Not available yet. The parser is written against provisional formats, with **synthetic** fixtures. F1-02 stays open until stage E1 adds ≥ 20 real anonymised samples per bank (section 9, step 14, done later by a human). |
+| D5 | Month | Calendar month in the device time zone. *SPEC §6.* |
+| D6 | Missing rate for a day | Latest cached rate before that day; its date is stored. *SPEC §6, F3-06.* |
+| D7 | Rate after editing amount/date | Never re-fetched. An amount or currency edit recomputes snapshots from the **stored** rate. *SPEC §6, F3-05.* |
+| D8 | Card for a captured payment | The only card whose currency equals the payment currency. If there are zero or several, `card_id` stays NULL and the row is marked "vyber kartu". *SPEC §6.* |
+| D9 | Refunds/declined payments | Saved as "Nerozpoznané" until real samples show their format. *SPEC §6.* |
+| D10 | Transfers between currencies | Both amounts are entered. *SPEC §6.* |
+| D11 | Initial balance date | First app launch; no date is stored. *SPEC §6.* |
+| D12 | Total free money in mixed currencies | A non-base card balance is converted with the **latest cached** NBU rate. |
+| D13 | Expense/income whose currency ≠ card currency | The card balance uses that row's stored snapshot in the card's currency. |
+| D14 | Unrecognised notifications and dedup | Not deduplicated by the 120 s rule (they have no amount). Only an exact re-delivery (same `received_at` **and** same raw title + text) is skipped. |
+
+---
+
+## 2. Architecture overview
+
+```
+NotificationListenerService (PaySpyListener)
+        │ pkg, title, text, postTime
+        ▼
+CaptureService ──► NotificationParser (pure) ──► Dedup (DB query) ──► CategoryMatcher (pure)
+        │                                                                 │
+        ▼                                                                 ▼
+   RateResolver ◄── exchange_rate cache ◄── RateSyncWorker ◄── NbuRateSource (Retrofit)
+        │
+        ▼
+   Room DB (transactions, card, category, merchant_rule, exchange_rate)
+        ▲
+Repositories (Flow) ◄── ViewModels ◄── Compose screens
+        ▲
+SettingsRepository (DataStore: base currency)
+```
+
+- **Layers.** `domain` = pure Kotlin, no `android.*` imports. Repositories use Room/DataStore/WorkManager. ViewModels talk only to repositories. Composables talk only to ViewModels.
+- **Wiring.** Manual, through `AppContainer`, created in `PaySpyApp : Application`. ViewModels are built with `viewModelFactory { initializer { … } }`.
+- **Reactivity.** Every read API returns `Flow`, so screens update without a restart. *F6-07.*
+- **Testability.** `java.time.Clock` and `RateSource` are injected everywhere time or rates are used. *AC §8.*
+
+---
+
+## 3. Project structure and affected files
+
+Package and namespace: **`sk.payspy`**. `applicationId = "sk.payspy"`; the debug build uses `applicationIdSuffix = ".debug"`.
+
+```
+payspy/
+├─ settings.gradle.kts
+├─ build.gradle.kts
+├─ gradle.properties
+├─ gradle/libs.versions.toml
+├─ gradle/wrapper/…                          # Gradle wrapper (committed)
+├─ keystore.properties                       # NOT committed (in .gitignore); optional
+├─ .gitignore
+├─ README.md
+├─ docs/
+│  ├─ design/ (SPEC.md, ACCEPTANCE_CRITERIA.md, this file)
+│  └─ MANUAL_ACCEPTANCE.md                   # manual on-phone checklist (step 13)
+└─ app/
+   ├─ build.gradle.kts
+   ├─ proguard-rules.pro
+   ├─ schemas/                               # exported Room schemas (committed)
+   └─ src/
+      ├─ main/
+      │  ├─ AndroidManifest.xml
+      │  ├─ res/values/strings.xml, colors.xml, themes.xml
+      │  ├─ res/xml/data_extraction_rules.xml, backup_rules.xml
+      │  └─ java/sk/payspy/
+      │     ├─ PaySpyApp.kt
+      │     ├─ AppContainer.kt
+      │     ├─ MainActivity.kt
+      │     ├─ domain/
+      │     │  ├─ Currency.kt                # enum Currency, TxType, TxSource, CategoryKind
+      │     │  ├─ MoneyMath.kt               # divHalfUp, convert, snapshots
+      │     │  ├─ AmountInput.kt             # user text → minor units
+      │     │  ├─ MoneyFormatter.kt          # minor units → "1 000,00 €"
+      │     │  ├─ Merchant.kt                # merchantKey()
+      │     │  ├─ NotificationParser.kt      # ParseResult, parse()
+      │     │  ├─ CategoryMatcher.kt
+      │     │  ├─ BalanceCalculator.kt
+      │     │  └─ ReportCalculator.kt        # MonthReport, BalanceSign, CategorySlice
+      │     ├─ data/
+      │     │  ├─ db/PaySpyDatabase.kt, Converters.kt, SeedCallback.kt
+      │     │  ├─ db/entity/{Card,Category,MerchantRule,Transaction,ExchangeRate}Entity.kt
+      │     │  ├─ db/dao/{Card,Category,MerchantRule,Transaction,ExchangeRate}Dao.kt
+      │     │  ├─ rates/NbuApi.kt, NbuRateSource.kt, RateSource.kt, RateResolver.kt,
+      │     │  │        RateRepository.kt, RateSyncWorker.kt
+      │     │  ├─ prefs/SettingsRepository.kt
+      │     │  └─ repo/TransactionRepository.kt, CardRepository.kt, CategoryRepository.kt,
+      │     │          RuleRepository.kt, ReportRepository.kt
+      │     ├─ capture/
+      │     │  ├─ PaySpyListener.kt
+      │     │  ├─ CaptureService.kt
+      │     │  └─ AllowedPackages.kt         # main set (Google Wallet) + BuildTypePackages.EXTRA
+      │     └─ ui/
+      │        ├─ PaySpyNavHost.kt, theme/
+      │        ├─ components/ (MoneyText, MonthSwitcher, Badge, PieChart)
+      │        ├─ transactions/ TransactionListScreen.kt, TransactionListViewModel.kt
+      │        ├─ editor/       TransactionEditorScreen.kt, TransactionEditorViewModel.kt
+      │        ├─ cards/        CardsScreen.kt, CardEditorScreen.kt, CardsViewModel.kt
+      │        ├─ report/       ReportScreen.kt, ReportViewModel.kt
+      │        └─ settings/     SettingsScreen.kt, CategoriesScreen.kt, RulesScreen.kt, SettingsViewModel.kt
+      ├─ debug/java/sk/payspy/capture/BuildTypePackages.kt    # EXTRA = setOf("com.android.shell")
+      ├─ release/java/sk/payspy/capture/BuildTypePackages.kt  # EXTRA = emptySet()
+      └─ test/
+         ├─ java/sk/payspy/… (unit + Robolectric tests, see section 10)
+         └─ resources/notifications/{tatra,monobank,sense}.json
+```
+
+### 3.1 Toolchain and dependency versions
+
+Use these versions, or newer stable versions that compile together. Record any change as a deviation.
+
+| Item | Version |
+|---|---|
+| JDK | 17 |
+| Gradle wrapper | 8.11.1 |
+| Android Gradle Plugin | 8.7.3 |
+| Kotlin (+ `plugin.compose`, `plugin.serialization`) | 2.1.0 |
+| KSP | 2.1.0-1.0.29 |
+| Compose BOM | 2024.12.01 (material3, ui, ui-tooling-preview; ui-tooling as debugImplementation) |
+| activity-compose | 1.9.3 |
+| lifecycle (runtime-compose, viewmodel-compose) | 2.8.7 |
+| navigation-compose | 2.8.5 |
+| Room (runtime, ktx, compiler via KSP, testing) | 2.6.1 |
+| DataStore preferences | 1.1.1 |
+| WorkManager (runtime-ktx, testing) | 2.10.0 |
+| Retrofit + converter-kotlinx-serialization | 2.11.0 |
+| OkHttp | 4.12.0 |
+| kotlinx-serialization-json | 1.7.3 |
+| kotlinx-coroutines (android, test) | 1.9.0 |
+| JUnit 4 | 4.13.2 |
+| Robolectric | 4.14.1 |
+| androidx.test:core-ktx | 1.6.1 |
+
+`app/build.gradle.kts` essentials:
+
+- `compileSdk = 35`, `minSdk = 26`, `targetSdk = 35`, Java/Kotlin target 17.
+- `buildFeatures { compose = true; buildConfig = true }`.
+- `ksp { arg("room.schemaLocation", "$projectDir/schemas") }`.
+- `testOptions { unitTests { isIncludeAndroidResources = true } }` (Robolectric).
+- Release: `isMinifyEnabled = false` (keeps the build simple). `signingConfig` comes from `keystore.properties` **only if that file exists**; otherwise the release build is unsigned.
+
+---
+
+## 4. Data model
+
+### 4.1 Conventions
+
+- **Money is `Long` in minor units** (cents / kopiykas). `Float`/`Double` are never used for money anywhere: storage, parsing, arithmetic or tests. *AC §2, F6-06.*
+- **The NBU rate is `Long` = UAH per 1 EUR × 10 000** (50.0000 → `500000`). *F3-09 (4 decimals).*
+- **Timestamps** are epoch milliseconds (`Long`). Calendar dates and months are derived in `clock.zone`. Dates stored as text use ISO `yyyy-MM-dd` (Room `TypeConverter` for `LocalDate`).
+- **Enums** are stored as TEXT (their `name`).
+- Supported currencies are exactly `EUR` and `UAH`. *SPEC §4.*
+
+```kotlin
+enum class Currency { EUR, UAH }
+enum class TxType { EXPENSE, INCOME, TRANSFER, UNRECOGNIZED }
+enum class TxSource { NOTIFICATION, MANUAL }
+enum class CategoryKind { EXPENSE, INCOME }
+```
+
+### 4.2 Table `card`  *(S3.1, S3.2)*
+
+| Column | Kotlin | Notes |
+|---|---|---|
+| `id` | `Long` PK autoGenerate | |
+| `name` | `String` | e.g. "Tatra"; non-blank |
+| `bank` | `String` | free text (Tatra banka, monobank, Sense Bank) |
+| `currency` | `Currency` | **cannot be changed after creation** (it would break the stored history) |
+| `initial_balance_minor` | `Long` | may be negative |
+
+No stored balance column; balances are computed (section 6.6).
+
+### 4.3 Table `category`  *(S2.3, S4.2, S5.3)*
+
+| Column | Kotlin | Notes |
+|---|---|---|
+| `id` | `Long` PK | |
+| `name` | `String` | editable, unique per kind |
+| `kind` | `CategoryKind` | |
+| `is_default` | `Boolean` | exactly one default per kind; default rows cannot be deleted |
+
+**Seed** (inserted in `RoomDatabase.Callback.onCreate`, in this order):
+EXPENSE: **Nezaradené** (default), Potraviny, Doprava, Bývanie a účty, Reštaurácie a kaviarne, Zábava, Zdravie, Oblečenie.
+INCOME: **Iný príjem** (default), Štipendium, Brigáda.
+*Basis: F1-01 (every record has a category), T6 test set.*
+
+**Deleting a non-default category** (in one DB transaction): its transactions are reassigned to the default category of the same kind, and its merchant rules are deleted.
+
+### 4.4 Table `merchant_rule`  *(S2.3, S5.3)*
+
+| Column | Kotlin | Notes |
+|---|---|---|
+| `id` | `Long` PK | |
+| `pattern` | `String` | stored already normalised with `merchantKey()`; non-blank; unique |
+| `category_id` | `Long` FK → category (CASCADE delete) | must be an EXPENSE category |
+
+No rules are seeded.
+
+### 4.5 Table `transactions`  *(S1.1–S1.3, S2.1–S2.5, AC §2, §8)*
+
+It is named `transactions` because `transaction` is an SQL keyword.
+
+| Column | Kotlin | Basis / meaning |
+|---|---|---|
+| `id` | `Long` PK | |
+| `type` | `TxType` | S2.1, S1.2 |
+| `source` | `TxSource` | F1-01, F9-09 |
+| `occurred_at` | `Long` | payment time. Notifications: `postTime`. Manual: the chosen date at 12:00 local time (avoids time-zone edge shifts). |
+| `received_at` | `Long?` | AC "čas prijatia" = `postTime`. Only NOTIFICATION rows. Used by dedup. |
+| `created_at` | `Long` | AC "čas zápisu" = `clock.millis()` at insert. Never changed by edits. F1-01. |
+| `card_id` | `Long?` FK → card (RESTRICT) | NULL = card not chosen yet ("vyber kartu"), or UNRECOGNIZED |
+| `transfer_card_id` | `Long?` FK → card (RESTRICT) | TRANSFER target |
+| `category_id` | `Long?` FK → category (RESTRICT) | required for EXPENSE/INCOME; NULL for TRANSFER/UNRECOGNIZED |
+| `merchant` | `String?` | display value, trimmed |
+| `merchant_key` | `String?` | `merchantKey(merchant)`, computed in Kotlin (SQLite `LOWER()` handles only ASCII). F9-06. |
+| `note` | `String?` | S2.1 |
+| `amount_minor` | `Long?` | original amount, always ≥ 0 (the type gives the direction). NULL only for UNRECOGNIZED. |
+| `currency` | `Currency?` | original currency. NULL only for UNRECOGNIZED. |
+| `transfer_amount_minor` | `Long?` | TRANSFER only: amount received, in the target card's currency |
+| `amount_eur_minor` | `Long?` | EUR snapshot. Equals `amount_minor` if the original is EUR. NULL = no rate yet. |
+| `amount_uah_minor` | `Long?` | UAH snapshot. Equals `amount_minor` if the original is UAH. NULL = no rate yet. |
+| `rate_x10000` | `Long?` | NBU UAH/EUR rate used; set once, never overwritten when non-NULL. F3-05. |
+| `rate_date` | `LocalDate?` | date of the rate actually used (differs from the payment date on fallback). F3-06. |
+| `raw_title` | `String?` | notification title exactly as received |
+| `raw_text` | `String?` | notification text (big text if present, else text) exactly as received, char for char. Never modified after insert. F1-05, F1-07. |
+
+Raw fields are stored for **every** NOTIFICATION row, parsed or not.
+
+**Indexes:** `occurred_at`; `card_id`; `transfer_card_id`; `category_id`; `(source, currency, amount_minor, merchant_key, received_at)`; `(received_at)`.
+
+**Validation** (in `TransactionRepository`, throws `IllegalArgumentException` with a Slovak message used by the editor). Room has no CHECK support, so these are enforced in code:
+
+| Type | Required | Must be NULL |
+|---|---|---|
+| EXPENSE / INCOME | `amount_minor ≥ 0`, `currency`, `category_id` whose kind matches the type (EXPENSE→EXPENSE, INCOME→INCOME), `card_id` **for MANUAL rows** | `transfer_*` |
+| TRANSFER | `card_id ≠ transfer_card_id`, `amount_minor > 0`, `currency` = source card currency, `transfer_amount_minor > 0` (= `amount_minor` when both cards have the same currency) | `category_id`, `merchant`, snapshots, rate |
+| UNRECOGNIZED | `raw_text` (may be empty string), `source = NOTIFICATION` | amount, currency, category, card, snapshots, rate |
+
+TRANSFER rows have no snapshots: they never enter the report, and balances use the original amounts.
+
+**Display flags** (derived, not stored):
+- **"Nerozpoznané"** ⇔ `type == UNRECOGNIZED`.
+- **"bez kurzu"** ⇔ type ∈ {EXPENSE, INCOME} and the snapshot column of the **current base currency** is NULL. *F3-07.*
+- **"vyber kartu"** ⇔ type ∈ {EXPENSE, INCOME} and `card_id == null`.
+
+### 4.6 Table `exchange_rate`  *(S2.5, F3)*
+
+| Column | Kotlin |
+|---|---|
+| `rate_date` | `LocalDate` PK |
+| `uah_per_eur_x10000` | `Long` |
+
+Insert with `OnConflictStrategy.REPLACE`; this changes only the cache, never transactions.
+
+### 4.7 DataStore preferences  *(S5.2)*
+
+One key: `base_currency` (String, default `"EUR"`). Notification-access and battery state are read live from the system, never stored. *S5.1.*
+
+### 4.8 Migrations
+
+`exportSchema = true`, schema JSON committed under `app/schemas/`. Version 1 for the MVP. **`fallbackToDestructiveMigration` is forbidden**: the DB is the only copy of the user's data (no backup, SPEC §5). Any later change needs an explicit `Migration` and a migration test.
+
+---
+
+## 5. Interfaces
+
+### 5.1 Domain (pure Kotlin, package `sk.payspy.domain`)
+
+```kotlin
+object MoneyMath {
+    /** n ≥ 0, d > 0. Round half up. Uses BigDecimal internally (no overflow). */
+    fun divHalfUp(n: Long, d: Long): Long
+    fun uahToEur(uahMinor: Long, rateX10000: Long): Long = divHalfUp(uahMinor * 10_000, rateX10000)   // use BigDecimal for the product
+    fun eurToUah(eurMinor: Long, rateX10000: Long): Long = divHalfUp(eurMinor * rateX10000, 10_000)
+    /** Snapshots for an original amount; the missing side is null when rate is null. */
+    fun snapshots(amountMinor: Long, currency: Currency, rateX10000: Long?): Snapshots
+}
+data class Snapshots(val eurMinor: Long?, val uahMinor: Long?)
+
+object AmountInput {
+    /** "12,40" "12.40" "1 000,00" "1000" → minor units. Null if empty, negative, >2 decimals or not a number. Uses BigDecimal. */
+    fun parse(input: String): Long?
+}
+
+object MoneyFormatter {
+    /** 1240,EUR → "12,40 €"; 100000,UAH → "1 000,00 UAH"; thousands separator U+00A0, decimal comma.
+     *  signed=true: positive "+264,50 €", negative "−235,50 €" (U+2212), zero "0,00 €". signed=false: negative still gets "−". */
+    fun format(minor: Long, currency: Currency, signed: Boolean = false): String
+    /** 500000 → "50,0000" */
+    fun formatRate(rateX10000: Long): String
+}
+
+/** trim() + lowercase(Locale.ROOT). Nothing else (AC: case and edge whitespace only). */
+fun merchantKey(merchant: String): String
+
+sealed interface ParseResult {
+    data class Parsed(val amountMinor: Long, val currency: Currency, val merchant: String) : ParseResult
+    data object Unrecognized : ParseResult
+}
+object NotificationParser {
+    /** Never throws (catch-all inside returns Unrecognized). */
+    fun parse(title: String?, text: String?): ParseResult
+}
+
+data class Rule(val id: Long, val pattern: String, val categoryId: Long)
+object CategoryMatcher {
+    /** Longest pattern contained in merchantKey wins; ties → lowest id; none → null. */
+    fun match(merchantKey: String, rules: List<Rule>): Long?
+}
+
+data class CardFlows(
+    val incomeMinor: Long,          // Σ INCOME snapshots in card currency
+    val expenseMinor: Long,         // Σ EXPENSE snapshots in card currency
+    val transferOutMinor: Long,     // Σ amount_minor where card is source
+    val transferInMinor: Long,      // Σ transfer_amount_minor where card is target
+    val rowsWithoutRate: Int,       // income/expense rows on this card whose card-currency snapshot is NULL
+)
+object BalanceCalculator {
+    fun balance(initialMinor: Long, f: CardFlows): Long =
+        initialMinor + f.incomeMinor - f.expenseMinor - f.transferOutMinor + f.transferInMinor
+}
+
+enum class BalanceSign { POSITIVE, NEGATIVE, ZERO }
+data class CategorySlice(val categoryId: Long, val name: String, val amountMinor: Long, val percent: Int)
+data class MonthReport(
+    val month: YearMonth, val base: Currency,
+    val incomeMinor: Long, val expenseMinor: Long, val balanceMinor: Long, val sign: BalanceSign,
+    val slices: List<CategorySlice>,          // expense categories, amount desc, then name asc; only > 0
+    val largest: CategorySlice?,              // slices.firstOrNull()
+    val avgDailyExpenseMinor: Long,
+    val excludedWithoutRate: Int,             // income/expense rows in month whose base snapshot is NULL
+)
+object ReportCalculator {
+    fun daysForAverage(month: YearMonth, today: LocalDate): Int  // past: month length; current: today.dayOfMonth; future: 0
+    fun build(month: YearMonth, today: LocalDate, base: Currency, incomeMinor: Long, expenseMinor: Long,
+              categorySums: List<Triple<Long, String, Long>>, excludedWithoutRate: Int): MonthReport
+}
+```
+
+### 5.2 Rates (package `sk.payspy.data.rates`)
+
+```kotlin
+interface RateSource {                       // mocked in tests
+    /** UAH per EUR × 10000 for exactly this date, or null (empty answer, HTTP error, timeout, no network). Never throws. */
+    suspend fun fetch(date: LocalDate): Long?
+}
+
+interface NbuApi {                           // Retrofit, base URL https://bank.gov.ua/
+    @GET("NBUStatService/v1/statdirectory/exchange?json")
+    suspend fun rate(@Query("valcode") valcode: String, @Query("date") date: String /* yyyyMMdd */): List<NbuRateDto>
+}
+@Serializable data class NbuRateDto(val rate: Double? = null, val exchangedate: String? = null, val cc: String? = null)
+```
+
+`NbuRateSource` converts `rate` to ×10000 by going through `BigDecimal(rateDto.rate.toString()).setScale(4, HALF_UP)` (the JSON number is parsed via its string form, never used in arithmetic as Double). The JSON parser uses `ignoreUnknownKeys = true`. OkHttp timeouts: connect 5 s, call 10 s. The exact URL shape must be checked against NBU documentation during step 4. If it differs, adapt `NbuApi` and record a deviation.
+
+```kotlin
+enum class NetworkPolicy { NONE, FAST /* withTimeoutOrNull(2_000) */, FULL }
+sealed interface RateLookup {
+    data class Found(val date: LocalDate, val rateX10000: Long) : RateLookup
+    data object None : RateLookup
+}
+class RateResolver(private val dao: ExchangeRateDao, private val source: RateSource) {
+    /** 1) exact date in cache → Found
+     *  2) if network != NONE: source.fetch(date) → cache it → Found
+     *  3) if allowFallback: latest cached rate with rate_date < date → Found (with ITS date)
+     *  4) None */
+    suspend fun resolve(date: LocalDate, network: NetworkPolicy, allowFallback: Boolean): RateLookup
+}
+
+class RateRepository(/* resolver, dao, txDao, clock, workManager */) {
+    suspend fun latestCached(): RateLookup.Found?
+    /** Fetch today's and tomorrow's rate (FULL), then fill every EXPENSE/INCOME row with rate_x10000 == null:
+     *  resolve(local date of occurred_at, FULL, allowFallback = true); if Found → set rate, rate_date, both snapshots. */
+    suspend fun syncPending(): Result<Unit>
+    fun enqueueSyncNow()                   // unique one-time work "rate-sync-now", KEEP, NetworkType.CONNECTED
+    fun schedulePeriodic()                 // unique periodic work "rate-sync-daily", 24 h, KEEP, NetworkType.CONNECTED
+}
+
+class RateSyncWorker : CoroutineWorker   // calls RateRepository.syncPending(); Result.retry() on failure
+```
+
+`RateSyncWorker` gets its dependencies from `(applicationContext as PaySpyApp).container`. No custom `WorkerFactory`.
+
+### 5.3 Repositories (package `sk.payspy.data.repo` / `prefs`)
+
+```kotlin
+data class TxFilter(val month: YearMonth, val categoryId: Long? = null, val cardId: Long? = null)
+
+class TransactionRepository {
+    fun observe(filter: TxFilter): Flow<List<TransactionWithRefs>>   // occurred_at DESC, id DESC; card filter matches card_id OR transfer_card_id
+    fun observeById(id: Long): Flow<TransactionWithRefs?>
+    suspend fun addManual(input: TxInput): Long                     // source = MANUAL
+    suspend fun update(id: Long, input: TxInput)                    // also completes UNRECOGNIZED rows (F1-07)
+    suspend fun delete(id: Long)
+}
+data class TxInput(
+    val type: TxType,                // EXPENSE, INCOME or TRANSFER (UNRECOGNIZED cannot be created by hand)
+    val date: LocalDate,
+    val amountMinor: Long, val currency: Currency,
+    val cardId: Long?, val transferCardId: Long? = null, val transferAmountMinor: Long? = null,
+    val categoryId: Long?,           // null for EXPENSE → CategoryMatcher on merchant, else the default category
+    val merchant: String?, val note: String?,
+)
+// TransactionWithRefs = entity + card name/currency + transfer card name + category name (Room @Relation or JOIN POJO)
+
+class CardRepository {
+    fun observeWithBalances(): Flow<List<CardBalance>>               // CardBalance(card, balanceMinor, rowsWithoutRate)
+    fun observeTotalFreeMoney(): Flow<FreeMoney>                     // in current base; FreeMoney(totalMinor, base, approximate: Boolean)
+    suspend fun add(name: String, bank: String, currency: Currency, initialBalanceMinor: Long): Long
+    suspend fun update(id: Long, name: String, bank: String, initialBalanceMinor: Long)   // currency is immutable
+}
+
+class CategoryRepository { observe(kind?), add(name, kind), rename(id, name), delete(id) /* rules of 4.3 */ }
+class RuleRepository     { observe(), add(pattern, categoryId) /* stores merchantKey(pattern) */, update(...), delete(id) }
+
+class ReportRepository { fun observeMonth(month: YearMonth): Flow<MonthReport> }   // combines base-currency flow + DB flows + clock
+
+class SettingsRepository(dataStore) {
+    val baseCurrency: Flow<Currency>
+    suspend fun setBaseCurrency(c: Currency)
+}
+```
+
+### 5.4 Capture (package `sk.payspy.capture`)
+
+```kotlin
+object AllowedPackages {
+    const val GOOGLE_WALLET = "com.google.android.apps.walletnfcrel"
+    val ALL: Set<String> = setOf(GOOGLE_WALLET) + BuildTypePackages.EXTRA
+}
+// src/debug:   object BuildTypePackages { val EXTRA = setOf("com.android.shell") }
+// src/release: object BuildTypePackages { val EXTRA = emptySet<String>() }
+
+sealed interface CaptureOutcome {
+    data class Saved(val id: Long, val type: TxType) : CaptureOutcome
+    data object IgnoredPackage : CaptureOutcome
+    data object Duplicate : CaptureOutcome
+    data object Redelivery : CaptureOutcome
+}
+class CaptureService(db, clock, rateResolver, rateRepository, ruleDao, cardDao, txDao) {
+    suspend fun onNotification(pkg: String, title: String?, text: String?, postTime: Long): CaptureOutcome
+}
+
+class PaySpyListener : NotificationListenerService()
+```
+
+### 5.5 Android system interfaces
+
+| Interface | Use | Basis |
+|---|---|---|
+| `NotificationListenerService` | `PaySpyListener`, bound by the system even when the app is closed or never opened since boot | S1.4, F1-03 |
+| `Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS` | button in Settings | S5.1 |
+| `NotificationManagerCompat.getEnabledListenerPackages(ctx)` | access status, re-checked in `ON_RESUME` | S5.1 |
+| `PowerManager.isIgnoringBatteryOptimizations` + `Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` | battery hint and status (no extra permission) | SPEC §4 Permissions |
+| WorkManager | `RateSyncWorker` | F3-05, F3-07 |
+| Debug only: `adb shell cmd notification post -S bigtext -t '<title>' <tag> '<text>'` | simulates a notification from `com.android.shell` | AC §8 |
+
+**Manifest:**
+- Permissions: only `android.permission.INTERNET`.
+- `<application android:name=".PaySpyApp" android:allowBackup="false" android:fullBackupContent="@xml/backup_rules" android:dataExtractionRules="@xml/data_extraction_rules" …>`. Both XML files exclude everything (domains `root`, `file`, `database`, `sharedpref`) for cloud backup and device transfer. *SPEC §4 Data, "žiadny cloud".*
+- `MainActivity`: exported (launcher only).
+- `PaySpyListener`: `android:exported="true"`, `android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"`, intent filter `android.service.notification.NotificationListenerService`.
+- No `ContentProvider`, receiver or other exported component (the WorkManager/startup ones from libraries are fine).
+
+---
+
+## 6. Key logic
+
+### 6.1 Rounding and conversion  *(AC §2, F3-02, F6-06)*
+
+- `divHalfUp(n, d)` = `BigDecimal(n).divide(BigDecimal(d), 0, RoundingMode.HALF_UP).longValueExact()`. All products go through `BigDecimal`/`Math.multiplyExact`; no silent overflow.
+- UAH→EUR: `divHalfUp(uah × 10000, rate)`. EUR→UAH: `divHalfUp(eur × rate, 10000)`.
+- Each transaction is rounded on its own when it is saved. Sums are sums of the stored integers.
+
+Reference values (they must appear in tests):
+
+| Input | Rate | Result |
+|---|---|---|
+| 100000 kop (1 000,00 UAH) | 500000 | 2000 c (20,00 €) |
+| 33333 kop | 500000 | 667 c |
+| 10000 kop | 485000 | 206 c |
+| 1 kop | 500000 | 0 c |
+| 100000 kop | 510000 | 1961 c |
+| 1240 c (12,40 €) | 500000 | 62000 kop (620,00 UAH) |
+| 200000 kop | 500000 | 4000 c |
+
+### 6.2 Rate rules  *(S2.5, SPEC §4, F3-01…F3-09)*
+
+The **payment date** is `LocalDate` of `occurred_at` in `clock.zone`. Today's date is never used for conversion (F3-04).
+
+"Base snapshot needed" ⇔ the transaction currency ≠ current base currency.
+
+| Situation | Call |
+|---|---|
+| Manual add/update, base snapshot needed, no stored rate | `resolve(date, FAST, allowFallback = true)` |
+| Manual add/update, base snapshot not needed (e.g. EUR with base EUR), no stored rate | `resolve(date, NONE, allowFallback = false)`. **No network.** (D2, F3-03) |
+| Capture from notification | `resolve(date, NONE, allowFallback = false)` (cache only, keeps capture fast and deterministic) |
+| `syncPending()` (worker) | `resolve(date, FULL, allowFallback = true)` for every EXPENSE/INCOME row with `rate_x10000 == null` |
+| Row already has `rate_x10000` | **no resolve**; recompute snapshots from the stored rate |
+
+After any save or capture that leaves `rate_x10000 == null` on an EXPENSE/INCOME row, call `rateRepository.enqueueSyncNow()`.
+
+`PaySpyApp.onCreate` calls `schedulePeriodic()`. The Settings button "Stiahnuť kurzy" calls `enqueueSyncNow()`.
+
+**Immutability** (F3-05, D7): once `rate_x10000` is non-NULL, nothing changes it: not sync, not a date edit, not a base-currency switch. An amount or currency edit recomputes **both** snapshots from the stored rate. A base-currency switch changes only which snapshot column is read (F3-08, works offline).
+
+### 6.3 Notification parser (provisional until E1)  *(S1.1, S1.2, F1-02, F1-06)*
+
+Inputs: `title` (expected to be the merchant) and `text` (expected to contain the amount, e.g. `12,40 € · Visa •••• 0000`). The real Google Wallet formats are not known yet (D4). Implement this provisional algorithm. Keep the regexes in one place with comments, so stage E1 can adjust them without touching other code.
+
+1. Wrap everything in `try { … } catch (e: Exception) { Unrecognized }`.
+2. If `text` is null/blank → `Unrecognized`.
+3. Find the **first** amount-with-currency match in `text`, in either order:
+   - currency token: `€`, `EUR`, `₴`, `UAH`, `грн` or `грн.` (case-insensitive for letters). Any other token (e.g. `XYZ`, `USD`) does not match.
+   - number: `\d{1,3}(?:[   ]\d{3})+(?:[.,]\d{1,2})?` or `\d+(?:[.,]\d{3})*(?:[.,]\d{1,2})?`. Prefix form `TOKEN\s?NUMBER`, suffix form `NUMBER\s?TOKEN`. Token boundaries: a letter token must not be part of a longer word.
+4. Normalise the number: remove spaces/NBSP/NNBSP; if both `.` and `,` appear, the **last** one is the decimal separator and the others are grouping; if only one kind appears and the last occurrence is followed by exactly 1–2 digits, it is the decimal separator, otherwise it is grouping. Convert with `BigDecimal(...).setScale(2)` (exact; throws on >2 decimals → caught → `Unrecognized`) → minor units.
+5. Merchant = `title?.trim()`. If it is blank → `Unrecognized`.
+6. Return `Parsed(amountMinor, currency, merchant)`.
+
+Required behaviour (F1-06): empty text, text without a number, a number without a currency, and `12,40 XYZ` → `Unrecognized`, with no exception and no amount.
+
+### 6.4 Capture pipeline  *(S1.1–S1.4, S2.3, F1, F9)*
+
+`PaySpyListener`:
+- `onNotificationPosted(sbn)`: return immediately if `sbn.packageName !in AllowedPackages.ALL` (F1-04) or the notification has `FLAG_GROUP_SUMMARY`. Read `title = extras.getCharSequence(EXTRA_TITLE)?.toString()`, `text = (extras.getCharSequence(EXTRA_BIG_TEXT) ?: extras.getCharSequence(EXTRA_TEXT))?.toString()`. Launch `container.captureService.onNotification(pkg, title, text, sbn.postTime)` on `container.appScope` (`CoroutineScope(SupervisorJob() + Dispatchers.IO)`, owned by the Application, so it is not cancelled when the service unbinds). Log failures with `Log.e` and never crash.
+- `onListenerConnected()`: iterate `activeNotifications` and handle the allowed ones the same way. This catches payments posted while the listener was not bound (e.g. right after a reboot, F1-03). The re-delivery check makes this idempotent.
+
+`CaptureService.onNotification`. The whole body runs under a process-wide `Mutex`, and steps 2–8 run inside `db.withTransaction { }`, so two notifications that arrive together cannot both pass the dedup check:
+
+1. `pkg !in AllowedPackages.ALL` → `IgnoredPackage` (no row).
+2. **Re-delivery:** a NOTIFICATION row exists with `received_at == postTime AND raw_title IS title AND raw_text IS text` → `Redelivery`. (Use `IS` for NULL-safe comparison.)
+3. `parse(title, text)`.
+4. `Unrecognized` → insert `type = UNRECOGNIZED, source = NOTIFICATION, occurred_at = received_at = postTime, created_at = clock.millis(), raw_title, raw_text` and nothing else → `Saved`. (D9, F1-05)
+5. **Dedup** (section 6.5): on a match → `Duplicate` (nothing is written).
+6. **Category:** `CategoryMatcher.match(merchantKey, rules)` ?: default EXPENSE category ("Nezaradené"). (S2.3, F1-01)
+7. **Card:** cards with `currency == parsed.currency`. If there is exactly one → its id, else NULL. (D8)
+8. **Rate:** `resolve(localDate(postTime), NONE, false)` → snapshots. Insert `type = EXPENSE, source = NOTIFICATION, occurred_at = received_at = postTime, created_at = clock.millis()`, merchant, merchant_key, raw fields → `Saved`.
+9. After the transaction: if the saved EXPENSE has no rate → `enqueueSyncNow()`.
+
+Nothing in the pipeline uses the network, so the 5 s limit from receipt to storage (F1-01) is met by design.
+
+### 6.5 Duplicate rule  *(S1.3, F9-01…F9-10)*
+
+A parsed notification is a duplicate if a stored row satisfies:
+
+```sql
+source = 'NOTIFICATION' AND currency = :currency AND amount_minor = :amountMinor
+AND merchant_key = :merchantKey AND ABS(received_at - :postTime) <= 120000
+```
+
+- 120 s is **inclusive** (F9-02).
+- Only **stored** rows are compared, so a dropped duplicate is not a reference point (F9-07: t, t+100, t+200 → rows at t and t+200).
+- The check is a DB query, so it survives a process kill (F9-08).
+- MANUAL rows have `received_at = NULL` and never match; a manual add is never checked against notifications (F9-09).
+- A duplicate writes nothing, so balances and the report are untouched (F9-10).
+- A completed (formerly UNRECOGNIZED) row keeps `source = NOTIFICATION` and `received_at`, so it takes part in dedup from then on.
+
+### 6.6 Manual add, edit, delete, completing unrecognised rows  *(S2.1, S2.2, F1-07, F3-05)*
+
+`addManual(input)`: validate (4.5) → if EXPENSE and `categoryId == null` → matcher on `merchantKey(merchant)` ?: default EXPENSE; if INCOME and null → default INCOME → rates per 6.2 → insert with `source = MANUAL, received_at = null, created_at = clock.millis()`. No dedup check.
+
+`update(id, input)` keeps: `id, source, received_at, created_at, raw_title, raw_text`. Then:
+- If the stored `rate_x10000` is non-NULL → snapshots from the stored rate (D7). Otherwise resolve per 6.2.
+- `occurred_at`: if the date did not change, keep the original time; if it changed → the new date at 12:00 local.
+- **Completing an UNRECOGNIZED row** (F1-07): the stored type is UNRECOGNIZED and `input.type` is EXPENSE or INCOME. The type becomes the input type; amount, currency, merchant, card and category are set (the category comes from the matcher if not chosen); `raw_text` stays unchanged; the "Nerozpoznané" mark disappears.
+- TRANSFER rows: snapshots and rate are NULL.
+
+`delete(id)`: hard delete, after a confirmation dialog in the UI.
+
+### 6.7 Card balances and free money  *(S3.2, S3.3, F9-10)*
+
+For each card, one DAO query (or a few) produces `CardFlows`:
+- income/expense: `SUM(CASE card.currency WHEN 'EUR' THEN amount_eur_minor ELSE amount_uah_minor END)` over rows with `card_id = card.id` (NULL snapshots are skipped by `SUM`; `COALESCE(…, 0)`); `rowsWithoutRate` counts those NULLs;
+- transfer out: `SUM(amount_minor)` where `type = 'TRANSFER' AND card_id = card.id`;
+- transfer in: `SUM(transfer_amount_minor)` where `type = 'TRANSFER' AND transfer_card_id = card.id`.
+
+`balance = BalanceCalculator.balance(initial, flows)`. If `rowsWithoutRate > 0`, the card shows "vrátane záznamov bez kurzu" (D13).
+
+**Free money** = Σ balances in the base currency. A card in the other currency is converted with `latestCached()` (D12) via `MoneyMath`. If there is no cached rate, those cards are left out and `approximate = true` ("bez kurzu"). `approximate` is also true if any card has `rowsWithoutRate > 0`.
+
+UNRECOGNIZED rows and rows with `card_id = NULL` do not affect any card.
+
+### 6.8 Monthly report  *(S4.1–S4.4, F6-01…F6-10)*
+
+Month range: `[month.atDay(1) 00:00, month.plusMonths(1).atDay(1) 00:00)` in `clock.zone`, as epoch millis; filter on `occurred_at`. `col` = `amount_eur_minor` if base is EUR, else `amount_uah_minor`.
+
+- Income = `COALESCE(SUM(col),0)` over `type = 'INCOME'`; Expenses = the same over `type = 'EXPENSE'`. TRANSFER and UNRECOGNIZED are never counted (F6-01). `excludedWithoutRate` = count of INCOME/EXPENSE rows in the month with `col IS NULL`. If it is > 0, the screen shows "N záznamov bez kurzu nie je započítaných".
+- Balance = Income − Expenses. `sign` = POSITIVE (> 0), NEGATIVE (< 0), ZERO. UI: POSITIVE → green `#2E7D32` with "+"; NEGATIVE → red `#C62828` with "−"; ZERO → `MaterialTheme.colorScheme.onSurface`, no sign (F6-01…F6-03).
+- Category slices: `SUM(col)` per `category_id` for EXPENSE rows; only sums > 0; sorted by amount desc, then name asc. `percent = divHalfUp(amount × 100, expenses)` (120,00/186,00 → 65, F6-10). Largest = first slice; if there is none, show "—".
+- Average daily expense = `divHalfUp(expenses, days)`, where `days = daysForAverage(month, today)`: a past month → its length; the current month → `today.dayOfMonth` (inclusive); a future month → 0. If `days == 0` → 0. Never NaN, never division by zero (F6-04, F6-09).
+- Tapping a slice or a category row navigates to Transactions with `TxFilter(month, categoryId)` (S4.3).
+
+---
+
+## 7. UI (Compose, Material 3, Slovak strings)
+
+Navigation: `Scaffold` with a bottom bar of 4 destinations: **Prehľad** (report, start), **Transakcie**, **Karty**, **Nastavenia**. Extra routes: `editor/{id?}?type=…`, `cardEditor/{id?}`, `categories`, `rules`, `transactions?month=&categoryId=&cardId=`. A FAB "+" on Transakcie opens the editor.
+
+Shared components: `MonthSwitcher` ("‹ september 2026 ›", Slovak month names in the nominative case, from strings), `MoneyText` (uses `MoneyFormatter`), `Badge` (small chips "Nerozpoznané", "bez kurzu", "vyber kartu"), `PieChart` (`Canvas`, `drawArc` per slice, a fixed palette of 8 colours that repeats, an empty state circle in `outlineVariant` when there are no expenses).
+
+| Screen | Content | Basis |
+|---|---|---|
+| **Prehľad** | MonthSwitcher; three KPI rows: Príjmy, Výdavky, Bilancia (coloured as in 6.8); "Priemerný denný výdavok"; "Najväčšia kategória: <name> (<p> %)"; pie chart; category list (name, amount, %), each row clickable; "bez kurzu" note if needed. | S4.1–S4.4, F6 |
+| **Transakcie** | MonthSwitcher; filter chips for category and card (dropdowns, "Všetky" option); list rows: date, merchant or category or "Prevod: A → B", base-currency amount (expense as −, income as +, transfer neutral), original amount in small text when its currency ≠ base, badges. Tap → editor. Empty state text. | S2.4, F1-05, F3-07, F3-08 |
+| **Editor** | Type segmented control (Výdavok / Príjem / Prevod); amount (`AmountInput`, decimal keyboard); currency (EUR/UAH); date (Material3 DatePicker); card (dropdown); for Prevod: target card and, if the currencies differ, "Prijatá suma"; category (dropdown filtered by kind; optional for Výdavok = auto); merchant; note. For UNRECOGNIZED rows: a read-only "Pôvodný text notifikácie" box showing `raw_title` + `raw_text`. Shows the stored rate and rate date read-only ("Kurz NBU 50,0000 zo dňa 20. 9. 2026") or "bez kurzu". Buttons Uložiť / Vymazať (with confirmation). Validation errors are shown inline. | S2.1, S2.2, F1-07, F3-05 |
+| **Karty** | Header card "Voľné peniaze" (free money in base, "≈" prefix when approximate); list of cards: name, bank, balance in the card's currency, note "vrátane záznamov bez kurzu"; tap → card editor; FAB → add. Empty state: "Pridaj prvú kartu". | S3 |
+| **Card editor** | name, bank, currency (only when creating), initial balance. | S3.1 |
+| **Nastavenia** | (1) Notification access: status "Povolený ✓ / Nepovolený", button "Otvoriť nastavenia", plus a short guide that includes: *on Android 13+ for an APK installed outside Google Play, first open App info › ⋮ › "Povoliť obmedzené nastavenia"*. (2) Battery: status and button. (3) Základná mena: EUR / UAH segmented control. (4) Button "Stiahnuť kurzy" plus the date of the latest cached rate. (5) Links to Kategórie and Pravidlá. | S5.1–S5.3 |
+| **Kategórie** | Two sections (Výdavky / Príjmy); add, rename; delete for non-default (confirmation says that transactions move to the default category). | S5.3 |
+| **Pravidlá** | List "pattern → category"; add/edit (text field + EXPENSE category dropdown), delete. | S5.3 |
+
+ViewModels expose `StateFlow<UiState>` built with `stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)`. The current month in the ViewModels comes from the injected `Clock`.
+
+---
+
+## 8. Acceptance criteria
+
+The source of truth is `docs/design/ACCEPTANCE_CRITERIA.md` (Slovak). The English summary below is binding for the implementation; **F3-03 is amended** per decision D2. "Auto" = an automated test in `app/src/test`. "Manual" = an on-phone check listed in `docs/MANUAL_ACCEPTANCE.md`.
+
+### F1 – Capture
+
+| ID | Given / When | Then | Verified by |
+|---|---|---|---|
+| F1-01 | App closed and screen locked; card "Tatra" (EUR) exists. Real Google Wallet payment. | Exactly 1 new row: EXPENSE, source NOTIFICATION; amount, currency and merchant as in the notification; has a category (may be "Nezaradené"); `created_at − received_at ≤ 5000 ms`. | Auto `CaptureServiceTest` (fields, card, category; fixed clock 1 s after postTime) + Manual M-01 |
+| F1-02 | ≥ 20 real samples per bank (Tatra, monobank, Sense) with the expected amount/currency/merchant. | Parser 100 % correct; merchant exact to the character, amount exact to the cent. | Auto `NotificationParserFixturesTest` over all fixtures. **Open until E1** (fixtures are synthetic now). |
+| F1-03 | Listener access granted; phone rebooted; PaySpy not opened. Pay or simulate. | Row saved with the correct amount, currency and merchant. | Manual M-03 |
+| F1-04 | Notification from another app (e.g. Messenger "zaplatil som 15 EUR"); wait 30 s. | Row count unchanged; no row at all, not even "Nerozpoznané". | Auto `CaptureServiceTest` (pkg `com.facebook.orca`) |
+| F1-05 | Wallet notification the parser cannot handle: text "Platba bola spracovaná". | 1 UNRECOGNIZED row; `raw_text` equals the notification text char for char (diacritics, spaces); marked "Nerozpoznané" in the list; no crash; the next valid notification is processed correctly. | Auto `CaptureServiceTest` + Manual M-05 (adb) |
+| F1-06 | Parser inputs: (a) empty, (b) no number, (c) number without currency, (d) `12,40 XYZ`. | All → Unrecognized; no exception; no amount. | Auto `NotificationParserTest` |
+| F1-07 | The UNRECOGNIZED row from F1-05. Fill in 12,40, EUR, "Tesco", a card; save. | Type EXPENSE with these values; `raw_text` unchanged; no longer "Nerozpoznané". | Auto `TransactionRepositoryTest` |
+
+### F3 – Currencies and NBU rates
+Mock rates unless stated: base EUR; D = 2026-09-20 → 50.0000; D+1 = 2026-09-21 → 51.0000. EUR = UAH ÷ rate.
+
+| ID | Given / When | Then | Verified by |
+|---|---|---|---|
+| F3-01 | Add expense 1 000,00 UAH dated D. | Base 20,00 €; original 1 000,00 UAH; rate 50.0000; rate_date D. | Auto `TransactionRepositoryTest` |
+| F3-02 | (a) 333,33 UAH @50, (b) 100,00 UAH @48.5, (c) 0,01 UAH @50. | (a) 6,67 €; (b) 2,06 €; (c) 0,00 €. | Auto `MoneyMathTest` + repo test |
+| F3-03 **(amended)** | Base EUR. Add expense 12,40 EUR. | Base 12,40 €. **No `RateSource.fetch` call while adding.** If the exact-date rate is cached, `rate_x10000` = that rate and the UAH snapshot is filled; otherwise both are NULL and a sync is enqueued. (Original wording "rate 1,0000" superseded by D2.) | Auto `TransactionRepositoryTest` (fake source counts calls) |
+| F3-04 | 1 000,00 UAH on D and 1 000,00 UAH on D+1. | 20,00 € @50.0000 and 19,61 € @51.0000; today's date not used. | Auto |
+| F3-05 | After F3-04, today's rate 60.0000 is added; run sync; open both; change the first to 2 000,00 UAH. | After sync: 20,00 €/50.0000 and 19,61 €/51.0000 unchanged. After edit: 40,00 €, rate still 50.0000. | Auto |
+| F3-06 | Cache has D+1 (51), not D+2; source returns nothing for D+2. Add 1 000,00 UAH on D+2. | 19,61 €; rate 51.0000; rate_date D+1. | Auto |
+| F3-07 | Empty rate table, no network. Add 1 000,00 UAH. Then network on, run sync. | Before: saved with original 1 000,00 UAH, marked "bez kurzu", no crash. After: mark gone; base amount uses the NBU rate of the payment day. | Auto `RateSyncTest` / `TransactionRepositoryTest` |
+| F3-08 | Offline. Rows 1 000,00 UAH and 12,40 EUR on D (rate 50 cached). Switch base to UAH. | Shows 1 000,00 UAH and 620,00 UAH; stored amounts and rates unchanged; works offline. | Auto (repo + report in UAH) |
+| F3-09 | Real NBU API, UAH expenses on 3 different days (weekday, Saturday, Sunday). Compare with the browser `bank.gov.ua/NBUStatService/v1/statdirectory/exchange?valcode=EUR&date=YYYYMMDD&json`. | Stored rate = `rate` of that day to 4 decimals, or the date of the older rate used is shown. | Auto `NbuRateSourceTest` (JSON parsing of a recorded response) + Manual M-09 |
+
+### F6 – Overview
+Test set **T6** (all EUR): Income 1.9.2026 300,00 Štipendium; Income 15.9. 150,50 Brigáda; Expense 3.9. 12,40 Potraviny; Expense 5.9. 8,60 Potraviny; Expense 10.9. 45,00 Doprava; Expense 12.9. 120,00 Bývanie a účty; Transfer 8.9. 200,00 Tatra → monobank; Income 28.8. 1 000,00; Expense 2.10. 50,00.
+
+| ID | Given / When | Then | Verified by |
+|---|---|---|---|
+| F6-01 | T6, September 2026. | Income 450,50; expenses 186,00; balance +264,50 green; the transfer and the Aug/Oct rows are not counted. | Auto `ReportRepositoryTest` |
+| F6-02 | T6 + expense 500,00 on 20.9. | Expenses 686,00; balance −235,50 red. | Auto |
+| F6-03 | Month with income 100,00 and expense 100,00. | 100,00 / 100,00 / 0,00, neutral colour (`BalanceSign.ZERO`). | Auto |
+| F6-04 | Empty month (November 2026). | 0,00 / 0,00 / 0,00; no NaN, no blanks, no crash. | Auto |
+| F6-05 | T6 + 1 000,00 UAH on 14.9. stored at 50.0000 (20,00 €); then today's rate changes to 60. | Expenses 206,00 before and after; balance 244,50; stored snapshot used. | Auto |
+| F6-06 | (a) 3 × 0,10 €; (b) 1 000 × 0,01 €. | (a) 0,30 exactly; (b) 10,00 exactly; integer cents. | Auto |
+| F6-07 | T6. Change 45,00 → 55,00; then delete it. | 196,00 / 254,50; then 141,00 / 309,50; updates without restart (Flow emits). | Auto |
+| F6-08 | T6. Switch to August, then back to September. | Aug: 1 000,00 / 0,00 / +1 000,00. Sep: 450,50 / 186,00 / 264,50. | Auto |
+| F6-09 | (a) T6 September (past month, 30 days). (b) today = 25.10.2026, October expenses 50,00 (2.10.) and 125,00 (20.10.). | (a) 6,20 €; (b) 7,00 € (175,00 ÷ 25). | Auto `ReportCalculatorTest` + repo |
+| F6-10 | T6 September. | Largest category "Bývanie a účty", 65 %. | Auto |
+
+### F9 – Duplicates
+Base case: "Tesco", 12,40 EUR, card Tatra, time t. Times are `postTime` values passed directly to `CaptureService`.
+
+| ID | Given / When | Then | Verified by |
+|---|---|---|---|
+| F9-01 | Empty DB, Tatra balance 100,00. Same notification at t and t+10 s. | 1 row. | Auto `CaptureServiceTest` |
+| F9-02 | (a) t and t+120 s; (b) fresh DB, t and t+121 s. | (a) 1 row; (b) 2 rows. | Auto |
+| F9-03 | Tesco 12,40 EUR and Tesco 12,41 EUR, 10 s apart. | 2 rows. | Auto |
+| F9-04 | Tesco 12,40 EUR and Tesco 12,40 UAH. | 2 rows. | Auto |
+| F9-05 | Tesco and Billa, both 12,40 EUR. | 2 rows. | Auto |
+| F9-06 | "TESCO " (trailing space) and "Tesco", both 12,40 EUR. | 1 row. | Auto |
+| F9-07 | Three identical ones at t, t+100, t+200. | 2 rows (t and t+200). | Auto |
+| F9-08 | Notification at t; kill the process; same notification at t+30 s. | 1 row; the check does not rely on memory. | Auto (file-backed DB: close it, reopen it, new `CaptureService`) + Manual M-08 (`adb shell am force-stop`) |
+| F9-09 | After F9-01, manually add Tesco 12,40 EUR within 2 min. | Saved (2 rows total). | Auto |
+| F9-10 | After F9-01 (initial balance 100,00). | Tatra balance 87,60 (not 75,20); the report is unaffected by the duplicate. | Auto `CardRepositoryTest` |
+
+---
+
+## 9. Implementation steps (in order)
+
+Each step must end with `./gradlew testDebugUnitTest assembleDebug` passing. Do not start a step before the previous one is green.
+
+**Step 1 – Project scaffold.**
+Gradle wrapper, `libs.versions.toml`, root and app build files (section 3.1), `.gitignore` (build/, .gradle/, local.properties, keystore.properties, *.jks, *.keystore), manifest (5.5, without the listener for now), `PaySpyApp`, empty `AppContainer`, `MainActivity` with a Material3 theme and the 4-tab bottom navigation showing placeholder screens, `strings.xml` (Slovak), backup and data-extraction XML that exclude everything, debug/release `BuildTypePackages`. One trivial unit test.
+*Done when:* debug APK builds; `assembleRelease` builds (unsigned if there is no keystore).
+
+**Step 2 – Domain money.**
+`Currency.kt` enums, `MoneyMath`, `AmountInput`, `MoneyFormatter`, `merchantKey`.
+*Tests:* `MoneyMathTest` (all rows of the 6.1 table, F3-02, F6-06 sums of Longs, large values without overflow), `AmountInputTest` ("12,40", "12.40", "1 000,00", "1000", "0,01" valid; "", "-5", "1,234", "abc" invalid), `MoneyFormatterTest` ("12,40 €", "1 000,00 UAH", "+264,50 €", "−235,50 €", "0,00 €", rate "50,0000").
+
+**Step 3 – Database.**
+Entities, converters, DAOs, `PaySpyDatabase` (version 1, exportSchema), seed callback (4.3), DAO queries needed by sections 6.4–6.8 (dedup, re-delivery, month sums, category sums, card flows, rows without rate, latest rate before a date).
+*Tests (Robolectric, in-memory DB):* seed contents; dedup query with the 120 000 ms boundary; card-flow query; month sums with NULL snapshots excluded. A schema JSON exists in `app/schemas/`.
+
+**Step 4 – Rates.**
+`RateSource`, `NbuApi`, `NbuRateSource`, `RateResolver`, `RateRepository` (`latestCached`, `syncPending`, enqueue/schedule), `RateSyncWorker`, `SettingsRepository`; wiring in `AppContainer`; `schedulePeriodic()` in `PaySpyApp`. Check the NBU URL against the official documentation and record the result.
+*Tests:* `RateResolverTest` (exact hit, fetch-and-cache, fallback with its own date (F3-06), None, NONE policy never calls the source); `NbuRateSourceTest` (parse `[{"r030":978,"txt":"Євро","rate":48.1234,"cc":"EUR","exchangedate":"20.09.2026"}]` → 481234; empty array → null; malformed → null); `RateSyncTest` (Robolectric; calls `syncPending()` directly: fills NULL rows, does not touch rows with a rate, F3-05 step 2, F3-07).
+
+**Step 5 – Transactions, cards, categories, rules repositories.**
+`TransactionRepository`, `CardRepository`, `CategoryRepository`, `RuleRepository`, `CategoryMatcher`, `BalanceCalculator`; validation (4.5); logic from 6.2, 6.6, 6.7.
+*Tests:* `TransactionRepositoryTest` (F3-01, F3-02 via repo, F3-03 amended, F3-04, F3-05, F3-06, F3-07, F3-08, validation errors, category auto-assignment, date-edit keeps the rate), `CategoryMatcherTest` (longest wins, tie → lowest id, no match), `CardRepositoryTest` (income/expense/transfer in and out, cross-currency row uses the snapshot, free money with and without a cached rate), category delete reassigns to the default.
+
+**Step 6 – Notification parser.**
+`NotificationParser` per 6.3; synthetic fixtures: `tatra.json`, `monobank.json`, `sense.json`, each with ≥ 5 entries marked `"synthetic": true` covering `12,40 €`, `€12.40`, `1 234,56 €`, `1 000,00 ₴`, `250,00 грн`, `UAH 99.90`, plus 1–2 entries per file with `"expected": null` (unrecognised). Format:
+```json
+[{"id":"tatra-001","synthetic":true,"title":"Tesco","text":"12,40 € · Visa •••• 0000",
+  "expected":{"amountMinor":1240,"currency":"EUR","merchant":"Tesco"}}]
+```
+*Tests:* `NotificationParserTest` (F1-06 a–d, never throws on random/garbage strings, the separator rules of 6.3), `NotificationParserFixturesTest` (loads all three files from the classpath, asserts 100 % match, prints the counts of real vs. synthetic samples).
+
+**Step 7 – Capture.**
+`AllowedPackages`, `CaptureService` (6.4, 6.5), `PaySpyListener` + manifest entry, `appScope` in `AppContainer`.
+*Tests:* `CaptureServiceTest` (Robolectric, fixed `Clock`, fake `RateSource`): F1-01 fields and `created_at − received_at ≤ 5000`, card auto-pick (one EUR card → picked; two UAH cards → NULL), F1-04, F1-05 (raw text equality and next valid notification processed), re-delivery, F9-01 … F9-08 (F9-08: file-backed DB closed and reopened), F9-10 with `CardRepository`, and F1-07 continued via `TransactionRepository.update`.
+
+**Step 8 – Report.**
+`ReportCalculator`, `ReportRepository` (6.8).
+*Tests:* `ReportCalculatorTest` (`daysForAverage` for past/current/future, percent rounding, sign), `ReportRepositoryTest` with the T6 fixture builder: F6-01 … F6-10, plus the report in UAH base for F3-08. F6-07 asserts the Flow emits new values after update/delete.
+
+**Step 9 – UI: Transactions list and Editor.**
+Navigation host, `TransactionListScreen/ViewModel` (filters, badges, base/original amounts), `TransactionEditorScreen/ViewModel` (all modes of section 7, including completing UNRECOGNIZED rows and validation messages).
+*Tests:* ViewModel tests with fake repositories or a Robolectric DB (filter changes, save of a valid input, an invalid amount gives an error state).
+
+**Step 10 – UI: Cards.**
+`CardsScreen`, `CardEditorScreen`, `CardsViewModel` (free-money header, approximate marker).
+*Tests:* ViewModel test for free money in EUR and UAH base.
+
+**Step 11 – UI: Overview.**
+`ReportScreen/ViewModel`, `PieChart`, `MonthSwitcher`, navigation from a category to the filtered list.
+*Tests:* ViewModel test: month switching (F6-08), `BalanceSign` exposed for colouring.
+
+**Step 12 – UI: Settings, Categories, Rules.**
+Notification-access status and guide (including the "restricted settings" hint), battery status, base-currency switch, "Stiahnuť kurzy" + latest rate date, Categories and Rules screens.
+*Tests:* `SettingsRepository` round trip; ViewModel test that switching the base updates the report state (F3-08).
+
+**Step 13 – Docs.**
+`README.md` (prerequisites, build, install, adb simulation commands, how to grant notification access to a sideloaded APK, release signing with `keystore.properties`, warning: always sign with the same key or the user loses data on reinstall). `docs/MANUAL_ACCEPTANCE.md`: on-phone checks M-01 (F1-01), M-03 (F1-03), M-05 (F1-05 via `adb shell cmd notification post -S bigtext -t 'Google Wallet' t1 'Platba bola spracovaná'` on a debug build), M-08 (F9-08 with `adb shell am force-stop sk.payspy.debug`), M-09 (F3-09), each with steps and a pass condition.
+
+**Step 14 – Stage E1: real samples (later; a human, not the implementer in this run).**
+Collect ≥ 20 anonymised real Google Wallet notifications per bank (replace card digits with `0000`), add them to the fixtures with `"synthetic": false`, adjust only the regexes in `NotificationParser`, keep `NotificationParserFixturesTest` at 100 %. Also verify how refunds, declined payments and card hints look. F1-02 is accepted only after this step.
+
+---
+
+## 10. Test strategy
+
+| Level | Tooling | Covers |
+|---|---|---|
+| Pure unit (JVM) | JUnit 4 | `domain/*`: money math, input parsing, formatting, parser, matcher, balance and report calculators |
+| Data/integration (JVM) | JUnit 4 + Robolectric + Room in-memory (`allowMainThreadQueries` only in tests) + `kotlinx-coroutines-test` | DAOs, repositories, `CaptureService`, `RateRepository.syncPending`, report flows, ViewModels |
+| Manual on phone | `docs/MANUAL_ACCEPTANCE.md` | F1-01, F1-03, F1-05 (adb), F3-09 (real NBU), F9-08 (force-stop), UI colours of F6-01…F6-03, the overall screen flow |
+
+Shared test helpers in `app/src/test/java/sk/payspy/testutil/`:
+- `MutableClock(instant, zone = ZoneId.of("Europe/Bratislava"))`: a `java.time.Clock` with `advanceBy(Duration)` and `set(Instant)`.
+- `FakeRateSource(rates: MutableMap<LocalDate, Long>, online: Boolean = true)`: counts `fetch` calls; returns null when `online = false`.
+- `TestDb`: builds an in-memory `PaySpyDatabase` and runs the seed callback.
+- `T6Fixture`: inserts the T6 set (section 8) with the needed cards (Tatra EUR, monobank UAH) and categories.
+
+Rules:
+- **No real network in automated tests.** `NbuRateSource` is tested on recorded JSON strings only.
+- Money assertions compare `Long` minor units or exact formatted strings, never `Double`.
+- Every acceptance criterion marked "Auto" in section 8 has at least one test whose name starts with its ID, e.g. `` `F9-02 boundary 120s is inclusive` ``.
+- Commands: `./gradlew testDebugUnitTest` (all automated tests), `./gradlew assembleDebug assembleRelease` (build).
+
+---
+
+## 11. Risks and mitigations
+
+| # | Risk | Impact | Mitigation |
+|---|---|---|---|
+| R1 | Real Google Wallet text formats differ from the provisional parser. | Payments end up as "Nerozpoznané"; F1-02 not met. | Unrecognised rows keep the raw text and can be completed by hand (no data loss). The regexes are isolated in one file; step 14 finalises them against real samples. |
+| R2 | Android 13+ blocks notification-listener access for sideloaded APKs ("restricted setting"). | The user cannot grant access; nothing is captured. | Settings guide and README explain App info › ⋮ › "Povoliť obmedzené nastavenia". |
+| R3 | Battery optimisation or OEM task killers unbind the listener. | Missed payments (S1.4). | Battery hint in Settings; `onListenerConnected` processes `activeNotifications`; manual check M-01/M-03. |
+| R4 | The listener is bound before the first unlock after a reboot (credential storage locked). | The DB cannot open, so the notification is lost. | The listener is not direct-boot aware, so the system binds it after unlock. `onListenerConnected` replays active notifications. Exceptions are caught and logged, never crash. |
+| R5 | NBU API URL/shape differs or the service is down. | No rates; rows stay "bez kurzu". | Rows are still saved with the original amount; WorkManager retries; URL checked in step 4; the report shows how many rows are excluded. |
+| R6 | Fallback to an old cached rate (D6) when the network is missing for a long time during manual entry. | A slightly wrong base amount that is never corrected (rates are immutable). | Capture never uses fallback (cache-exact only, then sync). The editor shows the rate date used, so the user sees it. |
+| R7 | Two UAH cards (monobank, Sense) make UAH payments ambiguous. | Many "vyber kartu" rows. | Explicit badge plus a quick card picker in the editor; revisit when the E1 samples show whether Wallet includes a card hint. |
+| R8 | Destructive DB migration or a change of signing key. | Total data loss (there is no backup). | `fallbackToDestructiveMigration` forbidden; schemas committed; README warns about the signing key. |
+| R9 | Race between two near-simultaneous notifications. | A duplicate row. | Global `Mutex` + `withTransaction` around check-and-insert. |
+| R10 | The build environment has no JDK 17 / Android SDK. | Steps cannot be verified. | Prerequisite: JDK 17, Android SDK (platform 35, build-tools 35.x), `local.properties` with `sdk.dir`. The implementer stops and reports if they are missing instead of skipping tests. |
+| R11 | The debug-only `com.android.shell` allow-list leaks into release. | Any shell command could inject fake transactions. | Separate `src/debug` / `src/release` source sets; the release file is an empty set; reviewed in verification. |
+
+---
+
+## Appendix A – Traceability
+
+| SPEC | Data | Interface | Logic | Step |
+|---|---|---|---|---|
+| S1.1 | `transactions` | `PaySpyListener`, `CaptureService` | 6.3, 6.4 | 6, 7 |
+| S1.2 | `raw_title`, `raw_text`, UNRECOGNIZED | `CaptureService`, editor | 6.4 step 4, 6.6 | 7, 9 |
+| S1.3 | `received_at`, `merchant_key`, index | `CaptureService` | 6.5 | 7 |
+| S1.4 | – | NotificationListenerService | 6.4 | 7 |
+| S2.1/S2.2 | `transactions` | `TransactionRepository` | 4.5, 6.6 | 5, 9 |
+| S2.3 | `merchant_rule`, `category` | `CategoryMatcher`, `RuleRepository` | 6.4 step 6 | 5, 12 |
+| S2.4 | indexes | `observe(TxFilter)` | – | 5, 9 |
+| S2.5 | snapshots, `rate_*`, `exchange_rate` | `RateResolver`, NBU | 6.1, 6.2 | 4, 5 |
+| S3.1–S3.3 | `card` | `CardRepository` | 6.7 | 5, 10 |
+| S4.1–S4.4 | – | `ReportRepository` | 6.8 | 8, 11 |
+| S5.1 | – | system intents | 5.5 | 12 |
+| S5.2 | DataStore | `SettingsRepository` | 6.2 | 4, 12 |
+| S5.3 | `category`, `merchant_rule` | Category/Rule repos | 4.3 | 5, 12 |
+| AC §8 | `created_at`, `raw_*`, `rate_date` | `Clock`, `RateSource`, debug allow-list | 10 | 1–8 |

@@ -1,0 +1,71 @@
+[
+ {
+  "id": "monobank-001",
+  "synthetic": true,
+  "title": "Silpo",
+  "text": "1 000,00 ₴ · Mastercard •••• 0000",
+  "expected": {
+   "amountMinor": 100000,
+   "currency": "UAH",
+   "merchant": "Silpo"
+  }
+ },
+ {
+  "id": "monobank-002",
+  "synthetic": true,
+  "title": "АТБ",
+  "text": "250,00 грн",
+  "expected": {
+   "amountMinor": 25000,
+   "currency": "UAH",
+   "merchant": "АТБ"
+  }
+ },
+ {
+  "id": "monobank-003",
+  "synthetic": true,
+  "title": "Uber",
+  "text": "UAH 99.90 · •••• 0000",
+  "expected": {
+   "amountMinor": 9990,
+   "currency": "UAH",
+   "merchant": "Uber"
+  }
+ },
+ {
+  "id": "monobank-004",
+  "synthetic": true,
+  "title": "Netflix",
+  "text": "€12.40",
+  "expected": {
+   "amountMinor": 1240,
+   "currency": "EUR",
+   "merchant": "Netflix"
+  }
+ },
+ {
+  "id": "monobank-005",
+  "synthetic": true,
+  "title": "Rozetka",
+  "text": "1.234,56 грн.",
+  "expected": {
+   "amountMinor": 123456,
+   "currency": "UAH",
+   "merchant": "Rozetka"
+  }
+ },
+ {
+  "id": "monobank-006",
+  "synthetic": true,
+  "title": "",
+  "text": "250,00 грн",
+  "expected": null
+ },
+ {
+  "id": "monobank-007",
+  "synthetic": true,
+  "title": "Silpo",
+  "text": "",
+  "expected": null
+ }
+]

@@ -1,0 +1,71 @@
+[
+ {
+  "id": "tatra-001",
+  "synthetic": true,
+  "title": "Tesco",
+  "text": "12,40 € · Visa •••• 0000",
+  "expected": {
+   "amountMinor": 1240,
+   "currency": "EUR",
+   "merchant": "Tesco"
+  }
+ },
+ {
+  "id": "tatra-002",
+  "synthetic": true,
+  "title": "Billa",
+  "text": "€12.40 · Visa •••• 0000",
+  "expected": {
+   "amountMinor": 1240,
+   "currency": "EUR",
+   "merchant": "Billa"
+  }
+ },
+ {
+  "id": "tatra-003",
+  "synthetic": true,
+  "title": "  Lidl  ",
+  "text": "1 234,56 € · Mastercard •••• 0000",
+  "expected": {
+   "amountMinor": 123456,
+   "currency": "EUR",
+   "merchant": "Lidl"
+  }
+ },
+ {
+  "id": "tatra-004",
+  "synthetic": true,
+  "title": "Kaufland",
+  "text": "1 000,00 EUR",
+  "expected": {
+   "amountMinor": 100000,
+   "currency": "EUR",
+   "merchant": "Kaufland"
+  }
+ },
+ {
+  "id": "tatra-005",
+  "synthetic": true,
+  "title": "Shell",
+  "text": "UAH 99.90",
+  "expected": {
+   "amountMinor": 9990,
+   "currency": "UAH",
+   "merchant": "Shell"
+  }
+ },
+ {
+  "id": "tatra-006",
+  "synthetic": true,
+  "title": "Tesco",
+  "text": "Platba kartou •••• 0000",
+  "expected": null
+ },
+ {
+  "id": "tatra-007",
+  "synthetic": true,
+  "title": "Tesco",
+  "text": "12,40 XYZ",
+  "expected": null
+ }
+]

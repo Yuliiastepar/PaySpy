@@ -1,0 +1,75 @@
+[
+ {
+  "id": "sense-001",
+  "synthetic": true,
+  "title": "Apple",
+  "text": "12,40 € · Visa •••• 0000",
+  "expected": {
+   "amountMinor": 1240,
+   "currency": "EUR",
+   "merchant": "Apple"
+  }
+ },
+ {
+  "id": "sense-002",
+  "synthetic": true,
+  "title": "Nova Poshta",
+  "text": "250,00 грн · Visa •••• 0000",
+  "expected": {
+   "amountMinor": 25000,
+   "currency": "UAH",
+   "merchant": "Nova Poshta"
+  }
+ },
+ {
+  "id": "sense-003",
+  "synthetic": true,
+  "title": "Epicentr",
+  "text": "1 000,00 ₴",
+  "expected": {
+   "amountMinor": 100000,
+   "currency": "UAH",
+   "merchant": "Epicentr"
+  }
+ },
+ {
+  "id": "sense-004",
+  "synthetic": true,
+  "title": "Spotify",
+  "text": "€12.40 · •••• 0000",
+  "expected": {
+   "amountMinor": 1240,
+   "currency": "EUR",
+   "merchant": "Spotify"
+  }
+ },
+ {
+  "id": "sense-005",
+  "synthetic": true,
+  "title": "Foodie",
+  "text": "UAH 99.90",
+  "expected": {
+   "amountMinor": 9990,
+   "currency": "UAH",
+   "merchant": "Foodie"
+  }
+ },
+ {
+  "id": "sense-006",
+  "synthetic": true,
+  "title": "Foodie",
+  "text": "1 234,56 €",
+  "expected": {
+   "amountMinor": 123456,
+   "currency": "EUR",
+   "merchant": "Foodie"
+  }
+ },
+ {
+  "id": "sense-007",
+  "synthetic": true,
+  "title": "Foodie",
+  "text": "Visa •••• 0000",
+  "expected": null
+ }
+]

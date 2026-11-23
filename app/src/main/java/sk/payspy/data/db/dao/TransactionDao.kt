@@ -15,6 +15,16 @@ data class CardFlowRow(
     val transferOutMinor: Long,
     val transferInMinor: Long,
     val rowsWithoutRate: Int,
+    val convertedRows: Int,
+)
+
+/** Transaction row plus the names the list and editor show (5.3). */
+data class TransactionWithRefs(
+    @androidx.room.Embedded val tx: TransactionEntity,
+    val cardName: String?,
+    val cardCurrency: Currency?,
+    val transferCardName: String?,
+    val categoryName: String?,
 )
 
 data class CategorySumRow(
@@ -37,6 +47,32 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions ORDER BY occurred_at DESC, id DESC")
     suspend fun getAll(): List<TransactionEntity>
     @Query("SELECT COUNT(*) FROM transactions") suspend fun count(): Int
+
+    /** 5.3 list: rows of one month with card/category names; card filter matches card_id OR transfer_card_id. */
+    @Query(
+        """SELECT t.*, c.name AS cardName, c.currency AS cardCurrency, tc.name AS transferCardName,
+                  cat.name AS categoryName
+           FROM transactions t
+           LEFT JOIN card c ON c.id = t.card_id
+           LEFT JOIN card tc ON tc.id = t.transfer_card_id
+           LEFT JOIN category cat ON cat.id = t.category_id
+           WHERE t.occurred_at >= :fromMs AND t.occurred_at < :toMs
+           AND (:categoryId IS NULL OR t.category_id = :categoryId)
+           AND (:cardId IS NULL OR t.card_id = :cardId OR t.transfer_card_id = :cardId)
+           ORDER BY t.occurred_at DESC, t.id DESC"""
+    )
+    fun observeWithRefs(fromMs: Long, toMs: Long, categoryId: Long?, cardId: Long?): Flow<List<TransactionWithRefs>>
+
+    @Query(
+        """SELECT t.*, c.name AS cardName, c.currency AS cardCurrency, tc.name AS transferCardName,
+                  cat.name AS categoryName
+           FROM transactions t
+           LEFT JOIN card c ON c.id = t.card_id
+           LEFT JOIN card tc ON tc.id = t.transfer_card_id
+           LEFT JOIN category cat ON cat.id = t.category_id
+           WHERE t.id = :id"""
+    )
+    fun observeByIdWithRefs(id: Long): Flow<TransactionWithRefs?>
 
     /** 6.5 dedup: number of stored notification rows within 120 s (inclusive) with the same key. */
     @Query(
@@ -107,36 +143,49 @@ interface TransactionDao {
     )
     suspend fun categorySums(base: Currency, fromMs: Long, toMs: Long): List<CategorySumRow>
 
-    /** 6.7 card flows in the card's currency ([cardCurrency] must be the card's currency). */
+    /**
+     * 6.7 card flows in the card's own currency. The currency is read from the joined `card` row, never passed
+     * in by the caller. An unknown card id gives all zeros.
+     */
     @Query(
         """SELECT
-             COALESCE(SUM(CASE WHEN type = 'INCOME' AND card_id = :cardId
-               THEN CASE :cardCurrency WHEN 'EUR' THEN amount_eur_minor ELSE amount_uah_minor END END), 0) AS incomeMinor,
-             COALESCE(SUM(CASE WHEN type = 'EXPENSE' AND card_id = :cardId
-               THEN CASE :cardCurrency WHEN 'EUR' THEN amount_eur_minor ELSE amount_uah_minor END END), 0) AS expenseMinor,
-             COALESCE(SUM(CASE WHEN type = 'TRANSFER' AND card_id = :cardId THEN amount_minor END), 0) AS transferOutMinor,
-             COALESCE(SUM(CASE WHEN type = 'TRANSFER' AND transfer_card_id = :cardId THEN transfer_amount_minor END), 0) AS transferInMinor,
-             COALESCE(SUM(CASE WHEN type IN ('INCOME', 'EXPENSE') AND card_id = :cardId
-               AND (CASE :cardCurrency WHEN 'EUR' THEN amount_eur_minor ELSE amount_uah_minor END) IS NULL
-               THEN 1 ELSE 0 END), 0) AS rowsWithoutRate
-           FROM transactions WHERE card_id = :cardId OR transfer_card_id = :cardId"""
+             COALESCE(SUM(CASE WHEN t.type = 'INCOME' AND t.card_id = c.id
+               THEN CASE c.currency WHEN 'EUR' THEN t.amount_eur_minor ELSE t.amount_uah_minor END END), 0) AS incomeMinor,
+             COALESCE(SUM(CASE WHEN t.type = 'EXPENSE' AND t.card_id = c.id
+               THEN CASE c.currency WHEN 'EUR' THEN t.amount_eur_minor ELSE t.amount_uah_minor END END), 0) AS expenseMinor,
+             COALESCE(SUM(CASE WHEN t.type = 'TRANSFER' AND t.card_id = c.id THEN t.amount_minor END), 0) AS transferOutMinor,
+             COALESCE(SUM(CASE WHEN t.type = 'TRANSFER' AND t.transfer_card_id = c.id THEN t.transfer_amount_minor END), 0) AS transferInMinor,
+             COALESCE(SUM(CASE WHEN t.type IN ('INCOME', 'EXPENSE') AND t.card_id = c.id
+               AND (CASE c.currency WHEN 'EUR' THEN t.amount_eur_minor ELSE t.amount_uah_minor END) IS NULL
+               THEN 1 ELSE 0 END), 0) AS rowsWithoutRate,
+             COALESCE(SUM(CASE WHEN t.type IN ('INCOME', 'EXPENSE') AND t.card_id = c.id
+               AND (CASE c.currency WHEN 'EUR' THEN t.amount_eur_minor ELSE t.amount_uah_minor END) IS NOT NULL
+               AND t.currency <> c.currency
+               THEN 1 ELSE 0 END), 0) AS convertedRows
+           FROM card c LEFT JOIN transactions t ON (t.card_id = c.id OR t.transfer_card_id = c.id)
+           WHERE c.id = :cardId"""
     )
-    fun observeCardFlows(cardId: Long, cardCurrency: Currency): Flow<CardFlowRow>
+    fun observeCardFlows(cardId: Long): Flow<CardFlowRow>
 
     @Query(
         """SELECT
-             COALESCE(SUM(CASE WHEN type = 'INCOME' AND card_id = :cardId
-               THEN CASE :cardCurrency WHEN 'EUR' THEN amount_eur_minor ELSE amount_uah_minor END END), 0) AS incomeMinor,
-             COALESCE(SUM(CASE WHEN type = 'EXPENSE' AND card_id = :cardId
-               THEN CASE :cardCurrency WHEN 'EUR' THEN amount_eur_minor ELSE amount_uah_minor END END), 0) AS expenseMinor,
-             COALESCE(SUM(CASE WHEN type = 'TRANSFER' AND card_id = :cardId THEN amount_minor END), 0) AS transferOutMinor,
-             COALESCE(SUM(CASE WHEN type = 'TRANSFER' AND transfer_card_id = :cardId THEN transfer_amount_minor END), 0) AS transferInMinor,
-             COALESCE(SUM(CASE WHEN type IN ('INCOME', 'EXPENSE') AND card_id = :cardId
-               AND (CASE :cardCurrency WHEN 'EUR' THEN amount_eur_minor ELSE amount_uah_minor END) IS NULL
-               THEN 1 ELSE 0 END), 0) AS rowsWithoutRate
-           FROM transactions WHERE card_id = :cardId OR transfer_card_id = :cardId"""
+             COALESCE(SUM(CASE WHEN t.type = 'INCOME' AND t.card_id = c.id
+               THEN CASE c.currency WHEN 'EUR' THEN t.amount_eur_minor ELSE t.amount_uah_minor END END), 0) AS incomeMinor,
+             COALESCE(SUM(CASE WHEN t.type = 'EXPENSE' AND t.card_id = c.id
+               THEN CASE c.currency WHEN 'EUR' THEN t.amount_eur_minor ELSE t.amount_uah_minor END END), 0) AS expenseMinor,
+             COALESCE(SUM(CASE WHEN t.type = 'TRANSFER' AND t.card_id = c.id THEN t.amount_minor END), 0) AS transferOutMinor,
+             COALESCE(SUM(CASE WHEN t.type = 'TRANSFER' AND t.transfer_card_id = c.id THEN t.transfer_amount_minor END), 0) AS transferInMinor,
+             COALESCE(SUM(CASE WHEN t.type IN ('INCOME', 'EXPENSE') AND t.card_id = c.id
+               AND (CASE c.currency WHEN 'EUR' THEN t.amount_eur_minor ELSE t.amount_uah_minor END) IS NULL
+               THEN 1 ELSE 0 END), 0) AS rowsWithoutRate,
+             COALESCE(SUM(CASE WHEN t.type IN ('INCOME', 'EXPENSE') AND t.card_id = c.id
+               AND (CASE c.currency WHEN 'EUR' THEN t.amount_eur_minor ELSE t.amount_uah_minor END) IS NOT NULL
+               AND t.currency <> c.currency
+               THEN 1 ELSE 0 END), 0) AS convertedRows
+           FROM card c LEFT JOIN transactions t ON (t.card_id = c.id OR t.transfer_card_id = c.id)
+           WHERE c.id = :cardId"""
     )
-    suspend fun cardFlows(cardId: Long, cardCurrency: Currency): CardFlowRow
+    suspend fun cardFlows(cardId: Long): CardFlowRow
 
     /** 6.2 syncPending: EXPENSE/INCOME rows without a stored rate or with a provisional one. */
     @Query(

@@ -1,5 +1,6 @@
 package sk.payspy.data
 
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -96,22 +97,42 @@ class PaySpyDatabaseTest {
         // no card -> affects nobody
         dao.insert(tx(TxType.EXPENSE, 999, categoryId = cat, eur = 999, uah = 49_950))
 
-        val a = dao.cardFlows(tatra, Currency.EUR)
+        val a = dao.cardFlows(tatra)
         assertEquals(5000L, a.incomeMinor)
         assertEquals(3240L, a.expenseMinor)
         assertEquals(20_000L, a.transferOutMinor)
         assertEquals(0L, a.transferInMinor)
         assertEquals(1, a.rowsWithoutRate)
+        assertEquals(1, a.convertedRows)
 
-        val b = dao.cardFlows(mono, Currency.UAH)
+        val b = dao.cardFlows(mono)
         assertEquals(0L, b.incomeMinor)
         assertEquals(0L, b.expenseMinor)
         assertEquals(0L, b.transferOutMinor)
         assertEquals(1_000_000L, b.transferInMinor)
         assertEquals(0, b.rowsWithoutRate)
+        assertEquals(0, b.convertedRows)
 
-        val empty = dao.cardFlows(12345, Currency.EUR)
+        val empty = dao.cardFlows(12345)
         assertEquals(CardFlowZero, listOf(empty.incomeMinor, empty.expenseMinor, empty.transferOutMinor, empty.transferInMinor))
+    }
+
+    @Test fun `card flow query lets the card currency decide which snapshot is summed`() = runBlocking {
+        val eurCard = TestDb.addCard(db, "Tatra", Currency.EUR)
+        val uahCard = TestDb.addCard(db, "mono", Currency.UAH)
+        val cat = TestDb.categoryId(db, "Potraviny")
+        val dao = db.transactionDao()
+        // identical rows on two cards: only the card's currency differs
+        dao.insert(tx(TxType.EXPENSE, 100_000, Currency.UAH, cardId = eurCard, categoryId = cat, eur = 2000, uah = 100_000))
+        dao.insert(tx(TxType.EXPENSE, 100_000, Currency.UAH, cardId = uahCard, categoryId = cat, eur = 2000, uah = 100_000))
+        dao.insert(tx(TxType.EXPENSE, 1240, Currency.EUR, cardId = uahCard, categoryId = cat, eur = 1240, uah = 62_000))
+        val e = dao.cardFlows(eurCard)
+        assertEquals(2000L, e.expenseMinor)
+        assertEquals(1, e.convertedRows)
+        val u = dao.cardFlows(uahCard)
+        assertEquals(162_000L, u.expenseMinor)
+        assertEquals(1, u.convertedRows)
+        assertEquals(162_000L, dao.observeCardFlows(uahCard).first().expenseMinor)
     }
 
     private val CardFlowZero = listOf(0L, 0L, 0L, 0L)

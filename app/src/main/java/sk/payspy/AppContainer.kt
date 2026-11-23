@@ -10,6 +10,10 @@ import sk.payspy.data.rates.NbuRateSource
 import sk.payspy.data.rates.RateRepository
 import sk.payspy.data.rates.RateResolver
 import sk.payspy.data.rates.RateSource
+import sk.payspy.data.repo.CardRepository
+import sk.payspy.data.repo.CategoryRepository
+import sk.payspy.data.repo.RuleRepository
+import sk.payspy.data.repo.TransactionRepository
 
 private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 
@@ -36,4 +40,12 @@ class AppContainer(
         )
     }
     val settingsRepository: SettingsRepository by lazy { SettingsRepository(appContext.settingsDataStore) }
+    val transactionRepository: TransactionRepository by lazy {
+        TransactionRepository(database, rateResolver, rateRepository, settingsRepository, clock)
+    }
+    val cardRepository: CardRepository by lazy {
+        CardRepository(database.cardDao(), database.transactionDao(), database.exchangeRateDao(), settingsRepository)
+    }
+    val categoryRepository: CategoryRepository by lazy { CategoryRepository(database) }
+    val ruleRepository: RuleRepository by lazy { RuleRepository(database.merchantRuleDao(), database.categoryDao()) }
 }

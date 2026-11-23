@@ -1,6 +1,7 @@
 # PaySpy – Implementation Design
 
-*Version 1.2 · 23 November 2026 · Status: ready for implementation*
+*Version 1.3 · 23 November 2026 · Status: ready for implementation*
+*Changes in 1.3: payment dates in the future never get another day's rate and are not a sync failure (D6, 5.2, 6.2, step 4 tests). Reason: NBU also publishes weekend rates, so "no rate for this date" in practice means a future date.*
 *Changes in 1.2: NBU rate is an estimate ("~" marker, D15); new rate rule — no rate is stored when NBU fails, provisional rates are replaced (D6, D7, 4.5 `rate_provisional`, 5.2, 6.2, F3-06, F3-07, R6); card balance in the card's own currency (D16, 4.2, 6.7); negative amounts in conversions (5.1).*
 *Sources: `docs/design/SPEC.md`, `docs/design/ACCEPTANCE_CRITERIA.md`, `docs/design/PaySpy – Design Document.md` (v1.0). This document supersedes v1.0 for implementation and is self-contained: an implementer must not need any other file except the two source documents it cites.*
 
@@ -53,7 +54,7 @@ Sign-in, PIN or biometrics, SMS parsing, parsing of bank-app notifications, back
 | D3 | minSdk | 26 (Android 8.0). |
 | D4 | Real notification samples | Not available yet. The parser is written against provisional formats, with **synthetic** fixtures. F1-02 stays open until stage E1 adds ≥ 20 real anonymised samples per bank (section 9, step 14, done later by a human). |
 | D5 | Month | Calendar month in the device time zone. *SPEC §6.* |
-| D6 | Missing rate for a day | **NBU answered that the day has no rate** (empty answer, e.g. weekend or holiday): the rate of the closest earlier day is used and its date is stored in `rate_date`; this rate is final. **NBU did not answer** (HTTP error, timeout, no network): sync stores nothing and retries later. Only manual entry may store an earlier-day rate in that case, marked provisional; sync replaces it with the payment day's rate as soon as that is available (6.2). *SPEC §6, F3-06, F3-07.* |
+| D6 | Missing rate for a day | **NBU answered that the day has no rate** (empty answer; NBU publishes weekend rates too, so this is rare for past dates): the rate of the closest earlier day is used and its date is stored in `rate_date`; this rate is final. **A payment date after today** (`clock`) never gets another day's rate: only that day's exact rate is used once NBU publishes it; until then the row stays "bez kurzu" and this is not a sync failure. **NBU did not answer** (HTTP error, timeout, no network): sync stores nothing and retries later. Only manual entry may store an earlier-day rate in that case, marked provisional; sync replaces it with the payment day's rate as soon as that is available (6.2). *SPEC §6, F3-06, F3-07.* |
 | D7 | Rate after editing amount/date | Never re-fetched. An amount or currency edit recomputes snapshots from the **stored** rate. A **final** rate is never changed; a **provisional** rate is replaced only by sync (6.2). *SPEC §6, F3-05.* |
 | D8 | Card for a captured payment | The only card whose currency equals the payment currency. If there are zero or several, `card_id` stays NULL and the row is marked "vyber kartu". *SPEC §6.* |
 | D9 | Refunds/declined payments | Saved as "Nerozpoznané" until real samples show their format. *SPEC §6.* |
@@ -434,8 +435,10 @@ sealed interface RateLookup {
     data class Found(val date: LocalDate, val rateX10000: Long, val provisional: Boolean) : RateLookup
     data object None : RateLookup
 }
-class RateResolver(private val dao: ExchangeRateDao, private val source: RateSource) {
-    /** 1) exact date in cache → Found(date, final)
+class RateResolver(private val dao: ExchangeRateDao, private val source: RateSource, private val clock: Clock) {
+    /** 0) date > today (clock.zone): only steps 1 and 3-Rate apply; NoRateForDate, Failed or NONE → None
+     *     (no walk-back, no fallback, whatever `fallback` says)
+     *  1) exact date in cache → Found(date, final)
      *  2) if network == NONE → go to 4 (counts as "not reached")
      *  3) source.fetch(date):
      *     Rate          → cache it → Found(date, final)
@@ -461,6 +464,8 @@ class RateRepository(/* resolver, dao, txDao, clock, workManager */) {
      *        AND (rate_x10000 IS NULL OR rate_provisional = 1).
      *      0 rows updated → re-read and retry, at most 3 attempts; still 0 → unresolved.
      *    None → row unchanged, unresolved. No earlier-day rate is ever written because NBU failed.
+     *    Exception: a row whose payment date is after today and gets None is skipped, not unresolved;
+     *    the daily sync picks it up once its date has come.
      *  Returns failure if at least one row is unresolved (the worker then returns Result.retry()). */
     suspend fun syncPending(): Result<Unit>
     fun enqueueSyncNow()                   // unique one-time work "rate-sync-now", KEEP, NetworkType.CONNECTED
@@ -591,7 +596,7 @@ The **payment date** is `LocalDate` of `occurred_at` in `clock.zone`. Today's da
 
 After any save or capture that leaves `rate_x10000 == null` or `rate_provisional = true` on an EXPENSE/INCOME row, call `rateRepository.enqueueSyncNow()`.
 
-**Failure is never turned into a rate by sync.** If NBU cannot be reached, sync leaves the row as it is ("bez kurzu", or its provisional rate) and the worker retries. An earlier day's rate becomes final only when NBU itself answered that the payment day has no rate (D6).
+**Failure is never turned into a rate by sync.** If NBU cannot be reached, sync leaves the row as it is ("bez kurzu", or its provisional rate) and the worker retries. An earlier day's rate becomes final only when NBU itself answered that a **past or current** payment day has no rate (D6). A future payment date gets only its own exact rate (5.2 step 0).
 
 `PaySpyApp.onCreate` calls `schedulePeriodic()`. The Settings button "Stiahnuť kurzy" calls `enqueueSyncNow()`.
 
@@ -789,7 +794,7 @@ Entities, converters, DAOs, `PaySpyDatabase` (version 1, exportSchema), seed cal
 
 **Step 4 – Rates.**
 `RateSource`, `NbuApi`, `NbuRateSource`, `RateResolver`, `RateRepository` (`latestCached`, `syncPending`, enqueue/schedule), `RateSyncWorker`, `SettingsRepository`; wiring in `AppContainer`; `schedulePeriodic()` in `PaySpyApp`. Check the NBU URL against the official documentation and record the result.
-*Tests:* `RateResolverTest` (exact hit, fetch-and-cache, F3-06 a and b, `Fallback.NEVER` / `IF_NO_RATE` / `ALSO_ON_FAILURE`, the 7-day walk-back, None, NONE policy never calls the source); `NbuRateSourceTest` (parse `[{"r030":978,"txt":"Євро","rate":48.1234,"cc":"EUR","exchangedate":"20.09.2026"}]` → `Rate(481234)`; empty array → `NoRateForDate`; malformed, HTTP error or exception → `Failed`); `RateSyncTest` (Robolectric; calls `syncPending()` directly: fills NULL rows, does not touch rows with a final rate, replaces provisional rates, writes nothing when the source fails, F3-05 step 2, F3-07 a and b, the race guard of 5.2 for concurrent edits of amount, date and type, one failing row does not stop the others). The schema JSON is regenerated with `rate_provisional` (4.8). No automated test may run `RateSyncWorker` against the real `NbuRateSource`.
+*Tests:* `RateResolverTest` (exact hit, fetch-and-cache, F3-06 a and b, `Fallback.NEVER` / `IF_NO_RATE` / `ALSO_ON_FAILURE`, the 7-day walk-back, a future date (exact rate if published, otherwise None with every fallback and no walk-back), None, NONE policy never calls the source); `NbuRateSourceTest` (parse `[{"r030":978,"txt":"Євро","rate":48.1234,"cc":"EUR","exchangedate":"20.09.2026"}]` → `Rate(481234)`; empty array → `NoRateForDate`; malformed, HTTP error or exception → `Failed`); `RateSyncTest` (Robolectric; calls `syncPending()` directly: fills NULL rows, does not touch rows with a final rate, replaces provisional rates, writes nothing when the source fails, F3-05 step 2, F3-07 a and b, the race guard of 5.2 for concurrent edits of amount, date and type, one failing row does not stop the others, a future-dated row without a rate leaves `syncPending` successful). The schema JSON is regenerated with `rate_provisional` (4.8). No automated test may run `RateSyncWorker` against the real `NbuRateSource`.
 
 **Step 5 – Transactions, cards, categories, rules repositories.**
 `TransactionRepository`, `CardRepository`, `CategoryRepository`, `RuleRepository`, `CategoryMatcher`, `BalanceCalculator`; validation (4.5); logic from 6.2, 6.6, 6.7.

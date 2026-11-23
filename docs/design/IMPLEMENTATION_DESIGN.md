@@ -1,6 +1,7 @@
 # PaySpy – Implementation Design
 
-*Version 1.3 · 23 November 2026 · Status: ready for implementation*
+*Version 1.4 · 23 November 2026 · Status: ready for implementation*
+*Changes in 1.4: new feature "Balance correction" (D17–D19, 1.2, 4.1, 4.2, 4.5, 4.8, 5.1, 5.3, 6.7, 6.8, new 6.9, section 7, F10, step 15, R12, Appendix A). The user enters a card's real balance from the bank app; the difference is stored as an ADJUSTMENT row that counts in card balances and free money but never in income, expenses or the report. Steps 1–14 are not renumbered; step 15 lists the changes to the already-built steps 2–4.*
 *Changes in 1.3: payment dates in the future never get another day's rate and are not a sync failure (D6, 5.2, 6.2, step 4 tests). Reason: NBU also publishes weekend rates, so "no rate for this date" in practice means a future date.*
 *Changes in 1.2: NBU rate is an estimate ("~" marker, D15); new rate rule — no rate is stored when NBU fails, provisional rates are replaced (D6, D7, 4.5 `rate_provisional`, 5.2, 6.2, F3-06, F3-07, R6); card balance in the card's own currency (D16, 4.2, 6.7); negative amounts in conversions (5.1).*
 *Sources: `docs/design/SPEC.md`, `docs/design/ACCEPTANCE_CRITERIA.md`, `docs/design/PaySpy – Design Document.md` (v1.0). This document supersedes v1.0 for implementation and is self-contained: an implementer must not need any other file except the two source documents it cites.*
@@ -29,6 +30,7 @@ PaySpy is a personal Android app for **one person on one phone**. It records Goo
 | Transaction list filtered by month, category and card | S2.4 |
 | Original amount plus EUR and UAH snapshots at the NBU rate of the payment day | S2.5 |
 | Cards with initial balance, computed current balance, total free money | S3.1–S3.3 |
+| Balance correction: the user enters a card's real balance, the difference is stored as an adjustment (design 1.4) | D17, F10 |
 | Monthly overview: income, expenses, balance, pie chart, category list, largest category, average daily expense | S4.1–S4.4 |
 | Settings: notification-access guide and status, base currency EUR/UAH, categories and rules | S5.1–S5.3 |
 
@@ -65,6 +67,9 @@ Sign-in, PIN or biometrics, SMS parsing, parsing of bank-app notifications, back
 | D14 | Unrecognised notifications and dedup | Not deduplicated by the 120 s rule (they have no amount). Only an exact re-delivery (same `received_at` **and** same raw title + text) is skipped. |
 | D15 | Accuracy of converted amounts | The bank debits at its own rate, so an NBU conversion is only an estimate. Every amount shown in a currency other than its original one, and every total that includes such an amount, is prefixed with "~" (4.5, section 7). |
 | D16 | Currency of a card balance | Always the card's own currency (4.2, 6.7). Conversion to the base currency happens only for total free money (D12). |
+| D17 | Balance correction (design 1.4) | On the Karty screen the user enters a card's **real balance in the card's own currency**, taken from the bank app. The app computes `adjustment = real − calculated` (calculated = the balance of 6.7 at that moment) and stores it as **one `transactions` row of type `ADJUSTMENT`**, signed, in the card's currency, dated now (`occurred_at = created_at = clock.millis()`). An ADJUSTMENT counts in the card balance and therefore in total free money, but **never** in income, expenses, category sums or the monthly report. The card shows the date of its latest ADJUSTMENT. An ADJUSTMENT cannot be edited, only deleted (6.9). |
+| D18 | Correction while rates are pending | Refused while the card has income/expense rows without a card-currency snapshot (`rowsWithoutRate > 0`) or with a provisional rate (`provisionalRows > 0`): the calculated balance will still change when sync fills those rates, so the adjustment would count the same money twice. The UI says which rows to wait for (6.9). |
+| D19 | Real balance equals the calculated one | No row is written; the UI shows "Zostatok sedí" and the last-correction date stays unchanged (a zero ADJUSTMENT is never stored). |
 
 ---
 
@@ -152,7 +157,8 @@ payspy/
       │        ├─ components/ (MoneyText, MonthSwitcher, Badge, PieChart)
       │        ├─ transactions/ TransactionListScreen.kt, TransactionListViewModel.kt
       │        ├─ editor/       TransactionEditorScreen.kt, TransactionEditorViewModel.kt
-      │        ├─ cards/        CardsScreen.kt, CardEditorScreen.kt, CardsViewModel.kt
+      │        ├─ cards/        CardsScreen.kt, CardEditorScreen.kt, CardsViewModel.kt,
+      │        │                BalanceCorrectionDialog.kt (step 15)
       │        ├─ report/       ReportScreen.kt, ReportViewModel.kt
       │        └─ settings/     SettingsScreen.kt, CategoriesScreen.kt, RulesScreen.kt, SettingsViewModel.kt
       ├─ debug/java/sk/payspy/capture/BuildTypePackages.kt    # EXTRA = setOf("com.android.shell")
@@ -210,7 +216,7 @@ Use these versions, or newer stable versions that compile together. Record any c
 
 ```kotlin
 enum class Currency { EUR, UAH }
-enum class TxType { EXPENSE, INCOME, TRANSFER, UNRECOGNIZED }
+enum class TxType { EXPENSE, INCOME, TRANSFER, UNRECOGNIZED, ADJUSTMENT }   // ADJUSTMENT: design 1.4, D17
 enum class TxSource { NOTIFICATION, MANUAL }
 enum class CategoryKind { EXPENSE, INCOME }
 ```
@@ -225,7 +231,7 @@ enum class CategoryKind { EXPENSE, INCOME }
 | `currency` | `Currency` | **cannot be changed after creation** (it would break the stored history) |
 | `initial_balance_minor` | `Long` | may be negative |
 
-No stored balance column; balances are computed (section 6.7).
+No stored balance column; balances are computed (section 6.7). No stored "last correction" column either: it is `MAX(occurred_at)` of the card's ADJUSTMENT rows (6.7, D17), so deleting an adjustment brings back the previous date by itself.
 
 **The balance is always computed and shown in the card's own `currency`** (D16), never in the base currency; switching the base does not change it. The currency is read from this table by the balance query, never passed in by the caller (6.7). A balance may be negative; converting it for free money follows 5.1 (negative values allowed).
 
@@ -273,8 +279,8 @@ It is named `transactions` because `transaction` is an SQL keyword.
 | `merchant` | `String?` | display value, trimmed |
 | `merchant_key` | `String?` | `merchantKey(merchant)`, computed in Kotlin (SQLite `LOWER()` handles only ASCII). F9-06. |
 | `note` | `String?` | S2.1 |
-| `amount_minor` | `Long?` | original amount, always ≥ 0 (the type gives the direction). NULL only for UNRECOGNIZED. |
-| `currency` | `Currency?` | original currency. NULL only for UNRECOGNIZED. |
+| `amount_minor` | `Long?` | original amount, always ≥ 0 (the type gives the direction), **except ADJUSTMENT**, where it is signed and ≠ 0 (negative = the real balance is lower than calculated). NULL only for UNRECOGNIZED. |
+| `currency` | `Currency?` | original currency. NULL only for UNRECOGNIZED. ADJUSTMENT: always the card's currency. |
 | `transfer_amount_minor` | `Long?` | TRANSFER only: amount received, in the target card's currency |
 | `amount_eur_minor` | `Long?` | EUR snapshot. Equals `amount_minor` if the original is EUR. NULL = no rate yet. |
 | `amount_uah_minor` | `Long?` | UAH snapshot. Equals `amount_minor` if the original is UAH. NULL = no rate yet. |
@@ -295,14 +301,16 @@ Raw fields are stored for **every** NOTIFICATION row, parsed or not.
 | EXPENSE / INCOME | `amount_minor ≥ 0`, `currency`, `category_id` whose kind matches the type (EXPENSE→EXPENSE, INCOME→INCOME), `card_id` **for MANUAL rows** | `transfer_*` |
 | TRANSFER | `card_id ≠ transfer_card_id`, `amount_minor > 0`, `currency` = source card currency, `transfer_amount_minor > 0` (= `amount_minor` when both cards have the same currency) | `category_id`, `merchant`, snapshots, rate |
 | UNRECOGNIZED | `raw_text` (may be empty string), `source = NOTIFICATION` | amount, currency, category, card, snapshots, rate |
+| ADJUSTMENT | `card_id`, `amount_minor ≠ 0` (signed), `currency` = that card's currency, `source = MANUAL`, `occurred_at = created_at` | `transfer_*`, `category_id`, `merchant`, `merchant_key`, `note`, `received_at`, snapshots, rate (`rate_provisional = false`), `raw_*` |
 
-TRANSFER rows have no snapshots: they never enter the report, and balances use the original amounts.
+TRANSFER and ADJUSTMENT rows have no snapshots: they never enter the report, and balances use the original amounts. ADJUSTMENT rows are written only by `CardRepository.correctBalance` (6.9); `addManual` and `update` reject them.
 
 **Display flags** (derived, not stored):
 - **"Nerozpoznané"** ⇔ `type == UNRECOGNIZED`.
 - **"bez kurzu"** ⇔ type ∈ {EXPENSE, INCOME} and the snapshot column of the **current base currency** is NULL. *F3-07.*
 - **"vyber kartu"** ⇔ type ∈ {EXPENSE, INCOME} and `card_id == null`.
-- **"~" (approximate)** ⇔ the amount shown is a snapshot in a currency ≠ the row's original `currency` (D15). A total (report income/expenses/balance, category sum, card balance, free money) gets "~" if it includes at least one such amount. Original amounts, and the two amounts of a TRANSFER, never get "~". A provisional rate gets "~" like any other conversion; the editor additionally shows its rate date.
+- **"~" (approximate)** ⇔ the amount shown is a snapshot in a currency ≠ the row's original `currency` (D15). A total (report income/expenses/balance, category sum, card balance, free money) gets "~" if it includes at least one such amount. Original amounts, the two amounts of a TRANSFER, and an ADJUSTMENT amount never get "~".
+- **"Korekcia zostatku"** ⇔ `type == ADJUSTMENT` (badge in the list, D17). A provisional rate gets "~" like any other conversion; the editor additionally shows its rate date.
 
 ### 4.6 Table `exchange_rate`  *(S2.5, F3)*
 
@@ -320,6 +328,8 @@ One key: `base_currency` (String, default `"EUR"`). Notification-access and batt
 ### 4.8 Migrations
 
 `exportSchema = true`, schema JSON committed under `app/schemas/`. Version 1 for the MVP. Version 1 has not been released yet, so the `rate_provisional` column (design 1.2) is added to version 1 itself, and the committed `1.json` is regenerated; this is allowed only until the first release build is installed. **`fallbackToDestructiveMigration` is forbidden**: the DB is the only copy of the user's data (no backup, SPEC §5). Any later change needs an explicit `Migration` and a migration test.
+
+Design 1.4 (ADJUSTMENT) changes **no column and no index**: `type` is TEXT, so `ADJUSTMENT` is just a new value. The schema stays version 1 and the committed `1.json` must come out unchanged (step 15 checks this). The app is not released, so there is no existing data to migrate.
 
 ---
 
@@ -343,6 +353,9 @@ data class Snapshots(val eurMinor: Long?, val uahMinor: Long?)
 object AmountInput {
     /** "12,40" "12.40" "1 000,00" "1000" → minor units. Null if empty, negative, >2 decimals or not a number. Uses BigDecimal. */
     fun parse(input: String): Long?
+    /** Design 1.4 (6.9): like parse(), but an optional leading "-" or "−" (U+2212) is allowed, so a real
+     *  balance may be negative. "-50,00" → −5000; "−0,00" → 0; "--5", "5-" → null. parse() is unchanged. */
+    fun parseSigned(input: String): Long?
 }
 
 object MoneyFormatter {
@@ -378,10 +391,12 @@ data class CardFlows(
     val transferInMinor: Long,      // Σ transfer_amount_minor where card is target
     val rowsWithoutRate: Int,       // income/expense rows on this card whose card-currency snapshot is NULL
     val convertedRows: Int,         // income/expense rows counted above whose original currency ≠ card currency ("~", D15)
+    val adjustmentMinor: Long = 0,  // design 1.4: Σ signed amount_minor of ADJUSTMENT rows on this card (D17)
+    val provisionalRows: Int = 0,   // design 1.4: income/expense rows on this card with rate_provisional = 1 (D18)
 )
 object BalanceCalculator {
     fun balance(initialMinor: Long, f: CardFlows): Long =
-        initialMinor + f.incomeMinor - f.expenseMinor - f.transferOutMinor + f.transferInMinor
+        initialMinor + f.incomeMinor - f.expenseMinor - f.transferOutMinor + f.transferInMinor + f.adjustmentMinor
 }
 
 enum class BalanceSign { POSITIVE, NEGATIVE, ZERO }
@@ -486,11 +501,11 @@ class TransactionRepository {
     fun observe(filter: TxFilter): Flow<List<TransactionWithRefs>>   // occurred_at DESC, id DESC; card filter matches card_id OR transfer_card_id
     fun observeById(id: Long): Flow<TransactionWithRefs?>
     suspend fun addManual(input: TxInput): Long                     // source = MANUAL
-    suspend fun update(id: Long, input: TxInput)                    // also completes UNRECOGNIZED rows (F1-07)
-    suspend fun delete(id: Long)
+    suspend fun update(id: Long, input: TxInput)                    // also completes UNRECOGNIZED rows (F1-07); a stored ADJUSTMENT → IllegalArgumentException
+    suspend fun delete(id: Long)                                    // works for every type, ADJUSTMENT included
 }
 data class TxInput(
-    val type: TxType,                // EXPENSE, INCOME or TRANSFER (UNRECOGNIZED cannot be created by hand)
+    val type: TxType,                // EXPENSE, INCOME or TRANSFER (UNRECOGNIZED and ADJUSTMENT cannot be created here)
     val date: LocalDate,
     val amountMinor: Long, val currency: Currency,
     val cardId: Long?, val transferCardId: Long? = null, val transferAmountMinor: Long? = null,
@@ -500,10 +515,18 @@ data class TxInput(
 // TransactionWithRefs = entity + card name/currency + transfer card name + category name (Room @Relation or JOIN POJO)
 
 class CardRepository {
-    fun observeWithBalances(): Flow<List<CardBalance>>               // CardBalance(card, balanceMinor, rowsWithoutRate)
+    fun observeWithBalances(): Flow<List<CardBalance>>               // CardBalance(card, balanceMinor, rowsWithoutRate,
+                                                                     //   provisionalRows, lastCorrectionAt: Long?)  ← last two: design 1.4
     fun observeTotalFreeMoney(): Flow<FreeMoney>                     // in current base; FreeMoney(totalMinor, base, approximate: Boolean)
     suspend fun add(name: String, bank: String, currency: Currency, initialBalanceMinor: Long): Long
     suspend fun update(id: Long, name: String, bank: String, initialBalanceMinor: Long)   // currency is immutable
+    /** Design 1.4, 6.9. realBalanceMinor is in the card's own currency, any sign. */
+    suspend fun correctBalance(cardId: Long, realBalanceMinor: Long): CorrectionResult
+}
+sealed interface CorrectionResult {
+    data class Saved(val id: Long, val adjustmentMinor: Long, val currency: Currency) : CorrectionResult
+    data object NoDifference : CorrectionResult                                   // D19, nothing written
+    data class RatesPending(val rowsWithoutRate: Int, val provisionalRows: Int) : CorrectionResult   // D18, nothing written
 }
 
 class CategoryRepository { observe(kind?), add(name, kind), rename(id, name), delete(id) /* rules of 4.3 */ }
@@ -670,11 +693,22 @@ AND merchant_key = :merchantKey AND ABS(received_at - :postTime) <= 120000
 Every card balance is in the **card's own currency** (D16). For each card, one DAO query (or a few) produces `CardFlows`. The query **joins the `card` table** and reads `card.currency` itself; the currency is never a caller-supplied parameter:
 - income/expense: `SUM(CASE card.currency WHEN 'EUR' THEN amount_eur_minor ELSE amount_uah_minor END)` over rows with `card_id = card.id` (NULL snapshots are skipped by `SUM`; `COALESCE(…, 0)`); `rowsWithoutRate` counts those NULLs; `convertedRows` counts the counted rows whose `currency ≠ card.currency`;
 - transfer out: `SUM(amount_minor)` where `type = 'TRANSFER' AND card_id = card.id`;
-- transfer in: `SUM(transfer_amount_minor)` where `type = 'TRANSFER' AND transfer_card_id = card.id`.
+- transfer in: `SUM(transfer_amount_minor)` where `type = 'TRANSFER' AND transfer_card_id = card.id`;
+- adjustment *(design 1.4)*: `SUM(amount_minor)` where `type = 'ADJUSTMENT' AND card_id = card.id` (signed, already in the card's currency, no snapshot);
+- provisional rows *(design 1.4)*: count of `type IN ('INCOME','EXPENSE') AND card_id = card.id AND rate_provisional = 1`;
+- last correction *(design 1.4)*: `MAX(occurred_at)` where `type = 'ADJUSTMENT' AND card_id = card.id` (NULL = never corrected).
 
-`balance = BalanceCalculator.balance(initial, flows)`. If `rowsWithoutRate > 0`, the card shows "vrátane záznamov bez kurzu" (D13). If `convertedRows > 0`, the balance is shown with "~" (D15).
+**Balance formula:**
+
+```
+balance = initial + income − expenses − transfer out + transfer in + adjustments
+```
+
+`balance = BalanceCalculator.balance(initial, flows)`. Income and expenses count only `type IN ('INCOME','EXPENSE')`; ADJUSTMENT rows never enter `rowsWithoutRate`, `convertedRows` or `provisionalRows`, and never make a balance "~". If `rowsWithoutRate > 0`, the card shows "vrátane záznamov bez kurzu" (D13). If `convertedRows > 0`, the balance is shown with "~" (D15).
 
 **Free money** = Σ balances in the base currency. A card in the other currency is converted with `latestCached()` (D12) via `MoneyMath`; a negative balance is converted as is (5.1: f(−x) = −f(x)). If there is no cached rate, those cards are left out and `approximate = true` ("bez kurzu"). `approximate` is also true if any card was converted, or any card has `rowsWithoutRate > 0` or `convertedRows > 0`. When `approximate`, the total is shown with "~".
+
+Free money is a sum of card balances, so it includes adjustments with no extra rule (D17).
 
 UNRECOGNIZED rows and rows with `card_id = NULL` do not affect any card.
 
@@ -682,11 +716,29 @@ UNRECOGNIZED rows and rows with `card_id = NULL` do not affect any card.
 
 Month range: `[month.atDay(1) 00:00, month.plusMonths(1).atDay(1) 00:00)` in `clock.zone`, as epoch millis; filter on `occurred_at`. `col` = `amount_eur_minor` if base is EUR, else `amount_uah_minor`.
 
-- Income = `COALESCE(SUM(col),0)` over `type = 'INCOME'`; Expenses = the same over `type = 'EXPENSE'`. TRANSFER and UNRECOGNIZED are never counted (F6-01). `excludedWithoutRate` = count of INCOME/EXPENSE rows in the month with `col IS NULL`. If it is > 0, the screen shows "N záznamov bez kurzu nie je započítaných". `approximate` = at least one counted INCOME/EXPENSE row in the month has `currency ≠ base`; then income, expenses, balance and the category amounts that include such a row are shown with "~" (D15).
+- Income = `COALESCE(SUM(col),0)` over `type = 'INCOME'`; Expenses = the same over `type = 'EXPENSE'`. TRANSFER, UNRECOGNIZED and ADJUSTMENT are never counted (F6-01, D17); this holds for income, expenses, balance, category slices, the average and `excludedWithoutRate`. `excludedWithoutRate` = count of INCOME/EXPENSE rows in the month with `col IS NULL`. If it is > 0, the screen shows "N záznamov bez kurzu nie je započítaných". `approximate` = at least one counted INCOME/EXPENSE row in the month has `currency ≠ base`; then income, expenses, balance and the category amounts that include such a row are shown with "~" (D15).
 - Balance = Income − Expenses. `sign` = POSITIVE (> 0), NEGATIVE (< 0), ZERO. UI: POSITIVE → green `#2E7D32` with "+"; NEGATIVE → red `#C62828` with "−"; ZERO → `MaterialTheme.colorScheme.onSurface`, no sign (F6-01…F6-03).
 - Category slices: `SUM(col)` per `category_id` for EXPENSE rows; only sums > 0; sorted by amount desc, then name asc. `percent = divHalfUp(amount × 100, expenses)` (120,00/186,00 → 65, F6-10). Largest = first slice; if there is none, show "—".
 - Average daily expense = `divHalfUp(expenses, days)`, where `days = daysForAverage(month, today)`: a past month → its length; the current month → `today.dayOfMonth` (inclusive); a future month → 0. If `days == 0` → 0. Never NaN, never division by zero (F6-04, F6-09).
 - Tapping a slice or a category row navigates to Transactions with `TxFilter(month, categoryId)` (S4.3).
+
+### 6.9 Balance correction  *(design 1.4, D17–D19, F10)*
+
+`CardRepository.correctBalance(cardId, realBalanceMinor)`. Everything from step 1 to the insert runs inside one `db.withTransaction { }`, so a notification captured at the same moment cannot fall between reading the balance and writing the adjustment:
+
+1. Read the card (unknown id → `IllegalArgumentException`). Its `currency` is the adjustment currency; the caller never passes a currency.
+2. Read the card flows with the same DAO query as 6.7 (`suspend` variant) and compute `calculated = BalanceCalculator.balance(initial, flows)`.
+3. If `rowsWithoutRate > 0` or `provisionalRows > 0` → return `RatesPending(rowsWithoutRate, provisionalRows)`; nothing is written (D18).
+4. `adjustment = Math.subtractExact(realBalanceMinor, calculated)`. If it is 0 → return `NoDifference`; nothing is written (D19).
+5. Insert `type = ADJUSTMENT, source = MANUAL, card_id = cardId, currency = card.currency, amount_minor = adjustment, occurred_at = created_at = clock.millis()`; every other column NULL (`rate_provisional = false`) per the 4.5 validation row. No rate is resolved, no sync is enqueued, no dedup check.
+6. Return `Saved(id, adjustment, card.currency)`.
+
+After `Saved`, the card balance equals `realBalanceMinor` exactly. Rows added, edited or deleted later change the balance as usual; the adjustment is a fixed amount and is never recomputed.
+
+**Other code paths:**
+- `TransactionRepository.addManual` and `update` reject `type = ADJUSTMENT` in the input, and `update` rejects a stored ADJUSTMENT row (`IllegalArgumentException`). `delete` removes it like any row; the balance and the last-correction date then follow from the remaining rows.
+- `RateRepository.syncPending`, `CaptureService` dedup and re-delivery, and the 6.8 report never select ADJUSTMENT rows (they filter on type or on `source = 'NOTIFICATION'`).
+- `observe(TxFilter)`: ADJUSTMENT rows appear in the list for their month and with the card filter; with a category filter they never match (`category_id` is NULL).
 
 ---
 
@@ -694,14 +746,15 @@ Month range: `[month.atDay(1) 00:00, month.plusMonths(1).atDay(1) 00:00)` in `cl
 
 Navigation: `Scaffold` with a bottom bar of 4 destinations: **Prehľad** (report, start), **Transakcie**, **Karty**, **Nastavenia**. Extra routes: `editor/{id?}?type=…`, `cardEditor/{id?}`, `categories`, `rules`, `transactions?month=&categoryId=&cardId=`. A FAB "+" on Transakcie opens the editor.
 
-Shared components: `MonthSwitcher` ("‹ september 2026 ›", Slovak month names in the nominative case, from strings), `MoneyText` (uses `MoneyFormatter`; parameter `approximate: Boolean` prefixes "~" per 4.5 / D15), `Badge` (small chips "Nerozpoznané", "bez kurzu", "vyber kartu"), `PieChart` (`Canvas`, `drawArc` per slice, a fixed palette of 8 colours that repeats, an empty state circle in `outlineVariant` when there are no expenses).
+Shared components: `MonthSwitcher` ("‹ september 2026 ›", Slovak month names in the nominative case, from strings), `MoneyText` (uses `MoneyFormatter`; parameter `approximate: Boolean` prefixes "~" per 4.5 / D15), `Badge` (small chips "Nerozpoznané", "bez kurzu", "vyber kartu", "Korekcia zostatku"), `PieChart` (`Canvas`, `drawArc` per slice, a fixed palette of 8 colours that repeats, an empty state circle in `outlineVariant` when there are no expenses).
 
 | Screen | Content | Basis |
 |---|---|---|
 | **Prehľad** | MonthSwitcher; three KPI rows: Príjmy, Výdavky, Bilancia (coloured as in 6.8); "Priemerný denný výdavok"; "Najväčšia kategória: <name> (<p> %)"; pie chart; category list (name, amount, %), each row clickable; "bez kurzu" note if needed. | S4.1–S4.4, F6 |
-| **Transakcie** | MonthSwitcher; filter chips for category and card (dropdowns, "Všetky" option); list rows: date, merchant or category or "Prevod: A → B", base-currency amount (expense as −, income as +, transfer neutral), original amount in small text when its currency ≠ base, badges. Tap → editor. Empty state text. | S2.4, F1-05, F3-07, F3-08 |
-| **Editor** | Type segmented control (Výdavok / Príjem / Prevod); amount (`AmountInput`, decimal keyboard); currency (EUR/UAH); date (Material3 DatePicker); card (dropdown); for Prevod: target card and, if the currencies differ, "Prijatá suma"; category (dropdown filtered by kind; optional for Výdavok = auto); merchant; note. For UNRECOGNIZED rows: a read-only "Pôvodný text notifikácie" box showing `raw_title` + `raw_text`. Shows the stored rate and rate date read-only ("Kurz NBU 50,0000 zo dňa 20. 9. 2026") or "bez kurzu". Buttons Uložiť / Vymazať (with confirmation). Validation errors are shown inline. | S2.1, S2.2, F1-07, F3-05 |
-| **Karty** | Header card "Voľné peniaze" (free money in base, "~" prefix when approximate); list of cards: name, bank, balance in the card's own currency ("~" when `convertedRows > 0`), note "vrátane záznamov bez kurzu"; tap → card editor; FAB → add. Empty state: "Pridaj prvú kartu". | S3 |
+| **Transakcie** | MonthSwitcher; filter chips for category and card (dropdowns, "Všetky" option); list rows: date, merchant or category or "Prevod: A → B", base-currency amount (expense as −, income as +, transfer neutral), original amount in small text when its currency ≠ base, badges. ADJUSTMENT rows: "Korekcia zostatku: <card>", the signed amount in the card's currency (no "~", no base amount), badge "Korekcia zostatku". Tap → editor. Empty state text. | S2.4, F1-05, F3-07, F3-08, D17 |
+| **Editor** | Type segmented control (Výdavok / Príjem / Prevod); amount (`AmountInput`, decimal keyboard); currency (EUR/UAH); date (Material3 DatePicker); card (dropdown); for Prevod: target card and, if the currencies differ, "Prijatá suma"; category (dropdown filtered by kind; optional for Výdavok = auto); merchant; note. For UNRECOGNIZED rows: a read-only "Pôvodný text notifikácie" box showing `raw_title` + `raw_text`. Shows the stored rate and rate date read-only ("Kurz NBU 50,0000 zo dňa 20. 9. 2026") or "bez kurzu". Buttons Uložiť / Vymazať (with confirmation). Validation errors are shown inline. An ADJUSTMENT row opens read-only (card, signed amount, date and time) with only Vymazať. | S2.1, S2.2, F1-07, F3-05, D17 |
+| **Karty** | Header card "Voľné peniaze" (free money in base, "~" prefix when approximate); list of cards: name, bank, balance in the card's own currency ("~" when `convertedRows > 0`), note "vrátane záznamov bez kurzu"; "Posledná korekcia: 23. 11. 2026" when `lastCorrectionAt != null` (date in `clock.zone`); action "Opraviť zostatok" per card; tap → card editor; FAB → add. Empty state: "Pridaj prvú kartu". | S3, D17 |
+| **Balance correction dialog** (design 1.4) | Card name; "Vypočítaný zostatok" (the current balance); field "Skutočný zostatok z banky" in the card's currency (`AmountInput.parseSigned`, decimal keyboard with minus); live preview "Rozdiel: −10,00 €"; buttons Uložiť / Zrušiť. Result: `Saved` → close, snackbar "Zostatok opravený o −10,00 €"; `NoDifference` → "Zostatok sedí", nothing saved; `RatesPending` → "Najprv treba doplniť kurzy (N záznamov bez kurzu / s dočasným kurzom)", nothing saved. Invalid input → inline error, Uložiť disabled. | D17–D19, F10 |
 | **Card editor** | name, bank, currency (only when creating), initial balance. | S3.1 |
 | **Nastavenia** | (1) Notification access: status "Povolený ✓ / Nepovolený", button "Otvoriť nastavenia", plus a short guide that includes: *on Android 13+ for an APK installed outside Google Play, first open App info › ⋮ › "Povoliť obmedzené nastavenia"*. (2) Battery: status and button. (3) Základná mena: EUR / UAH segmented control. (4) Button "Stiahnuť kurzy" plus the date of the latest cached rate. (5) Links to Kategórie and Pravidlá. | S5.1–S5.3 |
 | **Kategórie** | Two sections (Výdavky / Príjmy); add, rename; delete for non-default (confirmation says that transactions move to the default category). | S5.3 |
@@ -774,6 +827,24 @@ Base case: "Tesco", 12,40 EUR, card Tatra, time t. Times are `postTime` values p
 | F9-09 | After F9-01, manually add Tesco 12,40 EUR within 2 min. | Saved (2 rows total). | Auto |
 | F9-10 | After F9-01 (initial balance 100,00). | Tatra balance 87,60 (not 75,20); the report is unaffected by the duplicate. | Auto `CardRepositoryTest` |
 
+### F10 – Balance correction *(design 1.4, D17–D19)*
+Base case: base EUR; `clock` = 2026-11-23 10:00 Europe/Bratislava; card Tatra (EUR), initial balance 100,00, no rows, so the **calculated balance is 100,00 €**; card monobank (UAH), initial 1 000,00 UAH; cached rate 50.0000.
+
+| ID | Given / When | Then | Verified by |
+|---|---|---|---|
+| F10-01 | Base case. Correct Tatra with real balance **90,00**. | `Saved` with **adjustment −10,00 €** (`amount_minor = −1000`). Exactly 1 new row: `type = ADJUSTMENT`, `source = MANUAL`, `card_id` = Tatra, `currency = EUR`, `occurred_at = created_at = clock.millis()`; category, merchant, snapshots and rate NULL, `rate_provisional = false`. Tatra balance 90,00 € (100,00 + (−10,00)), no "~". `lastCorrectionAt` = clock; the card shows "Posledná korekcia: 23. 11. 2026". | Auto `CardRepositoryTest` |
+| F10-02 | After F10-01. November 2026 report; transaction list for November with no filter, with Tatra filter, with category "Nezaradené". | Report income 0,00, expenses 0,00, balance 0,00, no slices, average 0,00, `excludedWithoutRate = 0`. List: the adjustment appears with no filter and with the Tatra filter, not with the category filter. | Auto `ReportRepositoryTest`, `TransactionRepositoryTest` |
+| F10-03 | After F10-01. Free money. | Before the correction 120,00 € (100,00 + 1 000,00 UAH ÷ 50); after it **110,00 €** (90,00 + 20,00), "~" only because monobank was converted. | Auto `CardRepositoryTest` |
+| F10-04 | Base case. Real balance 112,35. | Adjustment +12,35 € (`amount_minor = 1235`); balance 112,35 €. | Auto |
+| F10-05 | Base case. Real balance "-50,00" typed in the dialog. | `parseSigned` → −5000; adjustment −150,00 €; balance −50,00 €. `parse("-50,00")` still returns null. | Auto `AmountInputTest` + `CardRepositoryTest` |
+| F10-06 | Base case. Real balance 100,00. | `NoDifference`; no row written; `lastCorrectionAt` stays NULL (D19). | Auto |
+| F10-07 | After F10-01: add expense 5,00 € on Tatra (calculated 85,00), `clock` +1 day, correct with real 80,00. | Second adjustment −5,00 €; balance 80,00 €; sum of adjustments −15,00 €; `lastCorrectionAt` = the second one. | Auto |
+| F10-08 | After F10-07, delete the second adjustment; then delete the first. | Balance 85,00 € and `lastCorrectionAt` = the first one's time; then 95,00 € and `lastCorrectionAt` NULL. | Auto |
+| F10-09 | (a) Tatra has an expense 1 000,00 UAH with no rate yet. (b) Tatra has an expense 1 000,00 UAH with a provisional rate. Correct Tatra with real 70,00. | (a) `RatesPending(1, 0)`, (b) `RatesPending(0, 1)`; no row written in either case. After sync fills the rate (20,00 €), the same correction gives `Saved` with adjustment −10,00 € (calculated 80,00). | Auto `CardRepositoryTest` |
+| F10-10 | Base case. Correct monobank with real 950,50 UAH. | Adjustment −49,50 UAH in UAH (`amount_minor = −4950`, `currency = UAH`); monobank 950,50 UAH with no "~"; free money 100,00 + 19,01 = 119,01 € ("~", converted). | Auto |
+| F10-11 | After F10-01: run `syncPending()`; call `update()` on the adjustment; call `addManual` with `type = ADJUSTMENT`. | Sync leaves the row unchanged and is not counted as unresolved; both `update` and `addManual` throw `IllegalArgumentException`; the row is unchanged. | Auto `RateSyncTest`, `TransactionRepositoryTest` |
+| F10-12 | Phone: Karty → Tatra → "Opraviť zostatok", type 90,00. | Preview "Rozdiel: −10,00 €"; after Uložiť the balance shows 90,00 € and "Posledná korekcia" shows today. | Manual M-10 + ViewModel test |
+
 ---
 
 ## 9. Implementation steps (in order)
@@ -798,6 +869,7 @@ Entities, converters, DAOs, `PaySpyDatabase` (version 1, exportSchema), seed cal
 
 **Step 5 – Transactions, cards, categories, rules repositories.**
 `TransactionRepository`, `CardRepository`, `CategoryRepository`, `RuleRepository`, `CategoryMatcher`, `BalanceCalculator`; validation (4.5); logic from 6.2, 6.6, 6.7.
+*Fix in step-3 code first (design 1.4):* the built `TransactionDao.observeCardFlows(cardId, cardCurrency)` and `cardFlows(cardId, cardCurrency)` take the card currency from the caller, which breaks 6.7. Change both to take only `cardId`, join the `card` table and read `card.currency` in SQL. Adapt the step-3 DAO test to the new signature and add a case where the card's currency decides which snapshot column is summed. No schema change.
 *Tests:* `TransactionRepositoryTest` (F3-01, F3-02 via repo, F3-03 amended, F3-04, F3-05, F3-06, F3-07, F3-08, validation errors, category auto-assignment, date-edit keeps the rate), `CategoryMatcherTest` (longest wins, tie → lowest id, no match), `CardRepositoryTest` (income/expense/transfer in and out, cross-currency row uses the snapshot, free money with and without a cached rate), category delete reassigns to the default.
 
 **Step 6 – Notification parser.**
@@ -838,6 +910,18 @@ Notification-access status and guide (including the "restricted settings" hint),
 **Step 14 – Stage E1: real samples (later; a human, not the implementer in this run).**
 Collect ≥ 20 anonymised real Google Wallet notifications per bank (replace card digits with `0000`), add them to the fixtures with `"synthetic": false`, adjust only the regexes in `NotificationParser`, keep `NotificationParserFixturesTest` at 100 %. Also verify how refunds, declined payments and card hints look. F1-02 is accepted only after this step.
 
+**Step 15 – Balance correction (design 1.4).**
+Implemented after step 13. It does not depend on step 14 (a later human step). Implements D17–D19, 4.5 (ADJUSTMENT validation row), 5.1 (`parseSigned`, `CardFlows`, `BalanceCalculator`), 5.3 (`correctBalance`, `CorrectionResult`, `CardBalance`), 6.7, 6.9, section 7 (Karty, correction dialog, list and editor handling) and F10.
+
+*Changes to already-built steps.* The app has not been released, so there is no user data and no DB migration; old steps are not reopened or renumbered, their files are extended here:
+- **Step 2 (domain money):** add `ADJUSTMENT` to `TxType` in `Currency.kt`; add `AmountInput.parseSigned` (5.1). `parse` and its existing tests stay unchanged.
+- **Step 3 (database):** extend `CardFlowRow` and both card-flow queries (`observeCardFlows`, `cardFlows`) with `adjustmentMinor`, `provisionalRows` and `lastAdjustmentAt` (6.7). By then step 5 has already changed these queries to read `card.currency` themselves; keep it that way. The existing income/expense/transfer columns already filter by type, so ADJUSTMENT rows cannot leak into them. No entity, column or index changes: the schema stays version 1, and after the build the committed `app/schemas/…/1.json` must be byte-for-byte unchanged (4.8). If it changes, stop and report.
+- **Step 4 (rates):** no code change. `getRowsWithoutRate`, `applyFinalRate` and `syncPending` already select only EXPENSE/INCOME. Add an F10-11 test to `RateSyncTest` that proves an ADJUSTMENT row is ignored.
+- **Steps 5, 8, 9, 10** (built before this step): `CardFlows`, `BalanceCalculator`, `CardBalance` and `CardRepository` gain the fields and method of 5.1/5.3; `TransactionRepository` validation gains the ADJUSTMENT row and rejections (4.5, 6.9); the report needs no code change if it follows 6.8, but F10-02 must pass; the list, editor and Karty screens get the section 7 changes.
+
+*Tests:* all F10 rows marked Auto (test names start with the ID); `AmountInputTest` for `parseSigned` ("-50,00", "−50,00" with U+2212, "0", "-0,00" → 0, "--5", "5-", "-" → null); `BalanceCalculatorTest` with a non-zero `adjustmentMinor`; a `TransactionDao` card-flow test with ADJUSTMENT, provisional and no-rate rows; a `CardsViewModel` test for the dialog preview and the three results; all earlier tests still pass. `docs/MANUAL_ACCEPTANCE.md` gets M-10 (F10-12).
+*Done when:* `./gradlew testDebugUnitTest assembleDebug` passes and `1.json` is unchanged.
+
 ---
 
 ## 10. Test strategy
@@ -877,6 +961,7 @@ Rules:
 | R9 | Race between two near-simultaneous notifications. | A duplicate row. | Global `Mutex` + `withTransaction` around check-and-insert. |
 | R10 | The build environment has no JDK 17 / Android SDK. | Steps cannot be verified. | Prerequisite: JDK 17, Android SDK (platform 35, build-tools 35.x), `local.properties` with `sdk.dir`. The implementer stops and reports if they are missing instead of skipping tests. |
 | R11 | The debug-only `com.android.shell` allow-list leaks into release. | Any shell command could inject fake transactions. | Separate `src/debug` / `src/release` source sets; the release file is an empty set; reviewed in verification. |
+| R12 | The calculated balance includes something the bank does not yet show, or misses something it does: a payment still in "vyber kartu" (`card_id` NULL), a payment dated in the future, or a payment that arrives after the correction but happened before it. | The adjustment absorbs that amount, and the balance is off by it once the row is assigned, takes effect or is entered. | D18 blocks the case that sync would fix by itself (no rate or provisional rate). For the rest the adjustment is a plain, visible row: the user can delete it and correct again (6.9, F10-08). Accepted for the MVP. |
 
 ---
 
@@ -893,6 +978,7 @@ Rules:
 | S2.4 | indexes | `observe(TxFilter)` | – | 5, 9 |
 | S2.5 | snapshots, `rate_*`, `exchange_rate` | `RateResolver`, NBU | 6.1, 6.2 | 4, 5 |
 | S3.1–S3.3 | `card` | `CardRepository` | 6.7 | 5, 10 |
+| Balance correction (design 1.4, D17–D19, F10) | `transactions` (`type = ADJUSTMENT`, signed `amount_minor`), `TxType` | `CardRepository.correctBalance`, `CorrectionResult`, `CardBalance.lastCorrectionAt`, `CardFlows.adjustmentMinor`/`provisionalRows`, `AmountInput.parseSigned` | 4.5, 6.7, 6.8, 6.9 | 15 (extends 2, 3, 5, 8, 9, 10; test in 4) |
 | S4.1–S4.4 | – | `ReportRepository` | 6.8 | 8, 11 |
 | S5.1 | – | system intents | 5.5 | 12 |
 | S5.2 | DataStore | `SettingsRepository` | 6.2 | 4, 12 |

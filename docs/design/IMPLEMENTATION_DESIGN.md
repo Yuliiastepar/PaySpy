@@ -1,6 +1,7 @@
 # PaySpy – Implementation Design
 
-*Version 1.1 · 22 November 2026 · Status: ready for implementation*
+*Version 1.2 · 23 November 2026 · Status: ready for implementation*
+*Changes in 1.2: NBU rate is an estimate ("~" marker, D15); new rate rule — no rate is stored when NBU fails, provisional rates are replaced (D6, D7, 4.5 `rate_provisional`, 5.2, 6.2, F3-06, F3-07, R6); card balance in the card's own currency (D16, 4.2, 6.7); negative amounts in conversions (5.1).*
 *Sources: `docs/design/SPEC.md`, `docs/design/ACCEPTANCE_CRITERIA.md`, `docs/design/PaySpy – Design Document.md` (v1.0). This document supersedes v1.0 for implementation and is self-contained: an implementer must not need any other file except the two source documents it cites.*
 
 > **For the implementing LLM.** The hard decisions are made here. Do not redesign. Follow section 9 (Implementation steps) in order, one step at a time: implement, write the step's tests, run them, then move on. If something cannot be done as written, do the closest faithful thing and record the deviation. Every rule below has a *Basis* tag pointing to the SPEC (S1.1 … S5.3, SPEC §n) or to an acceptance criterion (F1-01 … F9-10, AC §n).
@@ -52,8 +53,8 @@ Sign-in, PIN or biometrics, SMS parsing, parsing of bank-app notifications, back
 | D3 | minSdk | 26 (Android 8.0). |
 | D4 | Real notification samples | Not available yet. The parser is written against provisional formats, with **synthetic** fixtures. F1-02 stays open until stage E1 adds ≥ 20 real anonymised samples per bank (section 9, step 14, done later by a human). |
 | D5 | Month | Calendar month in the device time zone. *SPEC §6.* |
-| D6 | Missing rate for a day | Latest cached rate before that day; its date is stored. *SPEC §6, F3-06.* |
-| D7 | Rate after editing amount/date | Never re-fetched. An amount or currency edit recomputes snapshots from the **stored** rate. *SPEC §6, F3-05.* |
+| D6 | Missing rate for a day | **NBU answered that the day has no rate** (empty answer, e.g. weekend or holiday): the rate of the closest earlier day is used and its date is stored in `rate_date`; this rate is final. **NBU did not answer** (HTTP error, timeout, no network): sync stores nothing and retries later. Only manual entry may store an earlier-day rate in that case, marked provisional; sync replaces it with the payment day's rate as soon as that is available (6.2). *SPEC §6, F3-06, F3-07.* |
+| D7 | Rate after editing amount/date | Never re-fetched. An amount or currency edit recomputes snapshots from the **stored** rate. A **final** rate is never changed; a **provisional** rate is replaced only by sync (6.2). *SPEC §6, F3-05.* |
 | D8 | Card for a captured payment | The only card whose currency equals the payment currency. If there are zero or several, `card_id` stays NULL and the row is marked "vyber kartu". *SPEC §6.* |
 | D9 | Refunds/declined payments | Saved as "Nerozpoznané" until real samples show their format. *SPEC §6.* |
 | D10 | Transfers between currencies | Both amounts are entered. *SPEC §6.* |
@@ -61,6 +62,8 @@ Sign-in, PIN or biometrics, SMS parsing, parsing of bank-app notifications, back
 | D12 | Total free money in mixed currencies | A non-base card balance is converted with the **latest cached** NBU rate. |
 | D13 | Expense/income whose currency ≠ card currency | The card balance uses that row's stored snapshot in the card's currency. |
 | D14 | Unrecognised notifications and dedup | Not deduplicated by the 120 s rule (they have no amount). Only an exact re-delivery (same `received_at` **and** same raw title + text) is skipped. |
+| D15 | Accuracy of converted amounts | The bank debits at its own rate, so an NBU conversion is only an estimate. Every amount shown in a currency other than its original one, and every total that includes such an amount, is prefixed with "~" (4.5, section 7). |
+| D16 | Currency of a card balance | Always the card's own currency (4.2, 6.7). Conversion to the base currency happens only for total free money (D12). |
 
 ---
 
@@ -221,7 +224,9 @@ enum class CategoryKind { EXPENSE, INCOME }
 | `currency` | `Currency` | **cannot be changed after creation** (it would break the stored history) |
 | `initial_balance_minor` | `Long` | may be negative |
 
-No stored balance column; balances are computed (section 6.6).
+No stored balance column; balances are computed (section 6.7).
+
+**The balance is always computed and shown in the card's own `currency`** (D16), never in the base currency; switching the base does not change it. The currency is read from this table by the balance query, never passed in by the caller (6.7). A balance may be negative; converting it for free money follows 5.1 (negative values allowed).
 
 ### 4.3 Table `category`  *(S2.3, S4.2, S5.3)*
 
@@ -272,8 +277,9 @@ It is named `transactions` because `transaction` is an SQL keyword.
 | `transfer_amount_minor` | `Long?` | TRANSFER only: amount received, in the target card's currency |
 | `amount_eur_minor` | `Long?` | EUR snapshot. Equals `amount_minor` if the original is EUR. NULL = no rate yet. |
 | `amount_uah_minor` | `Long?` | UAH snapshot. Equals `amount_minor` if the original is UAH. NULL = no rate yet. |
-| `rate_x10000` | `Long?` | NBU UAH/EUR rate used; set once, never overwritten when non-NULL. F3-05. |
-| `rate_date` | `LocalDate?` | date of the rate actually used (differs from the payment date on fallback). F3-06. |
+| `rate_x10000` | `Long?` | NBU UAH/EUR rate used. A **final** rate is never overwritten; a **provisional** one is replaced only by sync (6.2). F3-05. |
+| `rate_date` | `LocalDate?` | date of the rate actually used (differs from the payment date when NBU has no rate for that day, or for a provisional rate). F3-06. |
+| `rate_provisional` | `Boolean`, NOT NULL, default `false` | `true` ⇔ the stored rate is an earlier day's cached rate taken because NBU could not be reached (manual entry only, 6.2). Sync replaces it. Always `false` when `rate_x10000` is NULL. F3-07. |
 | `raw_title` | `String?` | notification title exactly as received |
 | `raw_text` | `String?` | notification text (big text if present, else text) exactly as received, char for char. Never modified after insert. F1-05, F1-07. |
 
@@ -295,6 +301,7 @@ TRANSFER rows have no snapshots: they never enter the report, and balances use t
 - **"Nerozpoznané"** ⇔ `type == UNRECOGNIZED`.
 - **"bez kurzu"** ⇔ type ∈ {EXPENSE, INCOME} and the snapshot column of the **current base currency** is NULL. *F3-07.*
 - **"vyber kartu"** ⇔ type ∈ {EXPENSE, INCOME} and `card_id == null`.
+- **"~" (approximate)** ⇔ the amount shown is a snapshot in a currency ≠ the row's original `currency` (D15). A total (report income/expenses/balance, category sum, card balance, free money) gets "~" if it includes at least one such amount. Original amounts, and the two amounts of a TRANSFER, never get "~". A provisional rate gets "~" like any other conversion; the editor additionally shows its rate date.
 
 ### 4.6 Table `exchange_rate`  *(S2.5, F3)*
 
@@ -311,7 +318,7 @@ One key: `base_currency` (String, default `"EUR"`). Notification-access and batt
 
 ### 4.8 Migrations
 
-`exportSchema = true`, schema JSON committed under `app/schemas/`. Version 1 for the MVP. **`fallbackToDestructiveMigration` is forbidden**: the DB is the only copy of the user's data (no backup, SPEC §5). Any later change needs an explicit `Migration` and a migration test.
+`exportSchema = true`, schema JSON committed under `app/schemas/`. Version 1 for the MVP. Version 1 has not been released yet, so the `rate_provisional` column (design 1.2) is added to version 1 itself, and the committed `1.json` is regenerated; this is allowed only until the first release build is installed. **`fallbackToDestructiveMigration` is forbidden**: the DB is the only copy of the user's data (no backup, SPEC §5). Any later change needs an explicit `Migration` and a migration test.
 
 ---
 
@@ -321,7 +328,9 @@ One key: `base_currency` (String, default `"EUR"`). Notification-access and batt
 
 ```kotlin
 object MoneyMath {
-    /** n ≥ 0, d > 0. Round half up. Uses BigDecimal internally (no overflow). */
+    /** n any sign, d > 0. RoundingMode.HALF_UP (half away from zero), so f(−x) = −f(x).
+     *  Uses BigDecimal internally (no overflow). Negative n occurs only for card balances
+     *  converted for free money (4.2, 6.7); stored transaction amounts stay ≥ 0 (4.5). */
     fun divHalfUp(n: Long, d: Long): Long
     fun uahToEur(uahMinor: Long, rateX10000: Long): Long = divHalfUp(uahMinor * 10_000, rateX10000)   // use BigDecimal for the product
     fun eurToUah(eurMinor: Long, rateX10000: Long): Long = divHalfUp(eurMinor * rateX10000, 10_000)
@@ -367,6 +376,7 @@ data class CardFlows(
     val transferOutMinor: Long,     // Σ amount_minor where card is source
     val transferInMinor: Long,      // Σ transfer_amount_minor where card is target
     val rowsWithoutRate: Int,       // income/expense rows on this card whose card-currency snapshot is NULL
+    val convertedRows: Int,         // income/expense rows counted above whose original currency ≠ card currency ("~", D15)
 )
 object BalanceCalculator {
     fun balance(initialMinor: Long, f: CardFlows): Long =
@@ -382,20 +392,26 @@ data class MonthReport(
     val largest: CategorySlice?,              // slices.firstOrNull()
     val avgDailyExpenseMinor: Long,
     val excludedWithoutRate: Int,             // income/expense rows in month whose base snapshot is NULL
+    val approximate: Boolean,                 // at least one counted row has original currency ≠ base ("~", D15)
 )
 object ReportCalculator {
     fun daysForAverage(month: YearMonth, today: LocalDate): Int  // past: month length; current: today.dayOfMonth; future: 0
     fun build(month: YearMonth, today: LocalDate, base: Currency, incomeMinor: Long, expenseMinor: Long,
-              categorySums: List<Triple<Long, String, Long>>, excludedWithoutRate: Int): MonthReport
+              categorySums: List<Triple<Long, String, Long>>, excludedWithoutRate: Int, approximate: Boolean): MonthReport
 }
 ```
 
 ### 5.2 Rates (package `sk.payspy.data.rates`)
 
 ```kotlin
+sealed interface FetchResult {
+    data class Rate(val rateX10000: Long) : FetchResult   // NBU returned a positive rate for exactly this date
+    data object NoRateForDate : FetchResult               // NBU answered, but the list is empty (weekend, holiday, future date)
+    data object Failed : FetchResult                      // HTTP error, timeout, no network, malformed JSON, rate ≤ 0
+}
 interface RateSource {                       // mocked in tests
-    /** UAH per EUR × 10000 for exactly this date, or null (empty answer, HTTP error, timeout, no network). Never throws. */
-    suspend fun fetch(date: LocalDate): Long?
+    /** Never throws (except CancellationException). */
+    suspend fun fetch(date: LocalDate): FetchResult
 }
 
 interface NbuApi {                           // Retrofit, base URL https://bank.gov.ua/
@@ -408,23 +424,44 @@ interface NbuApi {                           // Retrofit, base URL https://bank.
 `NbuRateSource` converts `rate` to ×10000 by going through `BigDecimal(rateDto.rate.toString()).setScale(4, HALF_UP)` (the JSON number is parsed via its string form, never used in arithmetic as Double). The JSON parser uses `ignoreUnknownKeys = true`. OkHttp timeouts: connect 5 s, call 10 s. The exact URL shape must be checked against NBU documentation during step 4. If it differs, adapt `NbuApi` and record a deviation.
 
 ```kotlin
-enum class NetworkPolicy { NONE, FAST /* withTimeoutOrNull(2_000) */, FULL }
+enum class NetworkPolicy { NONE, FAST /* the whole network part under withTimeoutOrNull(2_000); timeout = Failed */, FULL }
+enum class Fallback {
+    NEVER,           // no earlier-day rate at all
+    IF_NO_RATE,      // only when NBU answered NoRateForDate → final earlier-day rate
+    ALSO_ON_FAILURE, // additionally, when NBU could not be reached → provisional earlier-day rate from the cache
+}
 sealed interface RateLookup {
-    data class Found(val date: LocalDate, val rateX10000: Long) : RateLookup
+    data class Found(val date: LocalDate, val rateX10000: Long, val provisional: Boolean) : RateLookup
     data object None : RateLookup
 }
 class RateResolver(private val dao: ExchangeRateDao, private val source: RateSource) {
-    /** 1) exact date in cache → Found
-     *  2) if network != NONE: source.fetch(date) → cache it → Found
-     *  3) if allowFallback: latest cached rate with rate_date < date → Found (with ITS date)
-     *  4) None */
-    suspend fun resolve(date: LocalDate, network: NetworkPolicy, allowFallback: Boolean): RateLookup
+    /** 1) exact date in cache → Found(date, final)
+     *  2) if network == NONE → go to 4 (counts as "not reached")
+     *  3) source.fetch(date):
+     *     Rate          → cache it → Found(date, final)
+     *     NoRateForDate → if fallback == NEVER → None. Otherwise walk back d = date−1 … date−7:
+     *                     cached d → Found(d, final); else fetch(d): Rate → cache → Found(d, final);
+     *                     NoRateForDate → next d; Failed → go to 4. Nothing within 7 days → go to 4.
+     *     Failed        → go to 4
+     *  4) "not reached": if fallback == ALSO_ON_FAILURE and a cached rate with rate_date < date exists
+     *     → Found(that date, provisional = true); else None */
+    suspend fun resolve(date: LocalDate, network: NetworkPolicy, fallback: Fallback): RateLookup
 }
 
 class RateRepository(/* resolver, dao, txDao, clock, workManager */) {
     suspend fun latestCached(): RateLookup.Found?
-    /** Fetch today's and tomorrow's rate (FULL), then fill every EXPENSE/INCOME row with rate_x10000 == null:
-     *  resolve(local date of occurred_at, FULL, allowFallback = true); if Found → set rate, rate_date, both snapshots. */
+    /** Fetch today's and tomorrow's rate (FULL, Fallback.NEVER; their absence is not a failure).
+     *  Then, for every EXPENSE/INCOME row with rate_x10000 IS NULL OR rate_provisional = 1, independently
+     *  (an exception on one row is caught, logged and counts as unresolved; it never stops the other rows):
+     *    resolve(local date of occurred_at, FULL, Fallback.IF_NO_RATE);
+     *    Found → one conditional UPDATE of only rate_x10000, rate_date, both snapshots and rate_provisional = 0,
+     *      with snapshots computed from the amount read just before, guarded by
+     *      WHERE id = :id AND type IN ('EXPENSE','INCOME') AND occurred_at = :occurredAt
+     *        AND amount_minor = :amount AND currency = :currency
+     *        AND (rate_x10000 IS NULL OR rate_provisional = 1).
+     *      0 rows updated → re-read and retry, at most 3 attempts; still 0 → unresolved.
+     *    None → row unchanged, unresolved. No earlier-day rate is ever written because NBU failed.
+     *  Returns failure if at least one row is unresolved (the worker then returns Result.retry()). */
     suspend fun syncPending(): Result<Unit>
     fun enqueueSyncNow()                   // unique one-time work "rate-sync-now", KEEP, NetworkType.CONNECTED
     fun schedulePeriodic()                 // unique periodic work "rate-sync-daily", 24 h, KEEP, NetworkType.CONNECTED
@@ -546,17 +583,19 @@ The **payment date** is `LocalDate` of `occurred_at` in `clock.zone`. Today's da
 
 | Situation | Call |
 |---|---|
-| Manual add/update, base snapshot needed, no stored rate | `resolve(date, FAST, allowFallback = true)` |
-| Manual add/update, base snapshot not needed (e.g. EUR with base EUR), no stored rate | `resolve(date, NONE, allowFallback = false)`. **No network.** (D2, F3-03) |
-| Capture from notification | `resolve(date, NONE, allowFallback = false)` (cache only, keeps capture fast and deterministic) |
-| `syncPending()` (worker) | `resolve(date, FULL, allowFallback = true)` for every EXPENSE/INCOME row with `rate_x10000 == null` |
-| Row already has `rate_x10000` | **no resolve**; recompute snapshots from the stored rate |
+| Manual add/update, base snapshot needed, no stored rate | `resolve(date, FAST, Fallback.ALSO_ON_FAILURE)`; `Found.provisional` is stored in `rate_provisional` |
+| Manual add/update, base snapshot not needed (e.g. EUR with base EUR), no stored rate | `resolve(date, NONE, Fallback.NEVER)`. **No network.** (D2, F3-03) |
+| Capture from notification | `resolve(date, NONE, Fallback.NEVER)` (cache only, keeps capture fast and deterministic) |
+| `syncPending()` (worker) | `resolve(date, FULL, Fallback.IF_NO_RATE)` for every EXPENSE/INCOME row with `rate_x10000 IS NULL` or `rate_provisional = 1` (5.2) |
+| Row already has `rate_x10000` (final or provisional) | **no resolve** in add/update/capture; recompute snapshots from the stored rate, keep `rate_provisional` |
 
-After any save or capture that leaves `rate_x10000 == null` on an EXPENSE/INCOME row, call `rateRepository.enqueueSyncNow()`.
+After any save or capture that leaves `rate_x10000 == null` or `rate_provisional = true` on an EXPENSE/INCOME row, call `rateRepository.enqueueSyncNow()`.
+
+**Failure is never turned into a rate by sync.** If NBU cannot be reached, sync leaves the row as it is ("bez kurzu", or its provisional rate) and the worker retries. An earlier day's rate becomes final only when NBU itself answered that the payment day has no rate (D6).
 
 `PaySpyApp.onCreate` calls `schedulePeriodic()`. The Settings button "Stiahnuť kurzy" calls `enqueueSyncNow()`.
 
-**Immutability** (F3-05, D7): once `rate_x10000` is non-NULL, nothing changes it: not sync, not a date edit, not a base-currency switch. An amount or currency edit recomputes **both** snapshots from the stored rate. A base-currency switch changes only which snapshot column is read (F3-08, works offline).
+**Immutability** (F3-05, D7): once a **final** rate is stored (`rate_x10000` non-NULL and `rate_provisional = false`), nothing changes it: not sync, not a date edit, not a base-currency switch. A **provisional** rate is changed only by `syncPending()`, which replaces it with a final rate as described in 5.2; nothing else changes it. An amount or currency edit recomputes **both** snapshots from the stored rate. A base-currency switch changes only which snapshot column is read (F3-08, works offline).
 
 ### 6.3 Notification parser (provisional until E1)  *(S1.1, S1.2, F1-02, F1-06)*
 
@@ -623,14 +662,14 @@ AND merchant_key = :merchantKey AND ABS(received_at - :postTime) <= 120000
 
 ### 6.7 Card balances and free money  *(S3.2, S3.3, F9-10)*
 
-For each card, one DAO query (or a few) produces `CardFlows`:
-- income/expense: `SUM(CASE card.currency WHEN 'EUR' THEN amount_eur_minor ELSE amount_uah_minor END)` over rows with `card_id = card.id` (NULL snapshots are skipped by `SUM`; `COALESCE(…, 0)`); `rowsWithoutRate` counts those NULLs;
+Every card balance is in the **card's own currency** (D16). For each card, one DAO query (or a few) produces `CardFlows`. The query **joins the `card` table** and reads `card.currency` itself; the currency is never a caller-supplied parameter:
+- income/expense: `SUM(CASE card.currency WHEN 'EUR' THEN amount_eur_minor ELSE amount_uah_minor END)` over rows with `card_id = card.id` (NULL snapshots are skipped by `SUM`; `COALESCE(…, 0)`); `rowsWithoutRate` counts those NULLs; `convertedRows` counts the counted rows whose `currency ≠ card.currency`;
 - transfer out: `SUM(amount_minor)` where `type = 'TRANSFER' AND card_id = card.id`;
 - transfer in: `SUM(transfer_amount_minor)` where `type = 'TRANSFER' AND transfer_card_id = card.id`.
 
-`balance = BalanceCalculator.balance(initial, flows)`. If `rowsWithoutRate > 0`, the card shows "vrátane záznamov bez kurzu" (D13).
+`balance = BalanceCalculator.balance(initial, flows)`. If `rowsWithoutRate > 0`, the card shows "vrátane záznamov bez kurzu" (D13). If `convertedRows > 0`, the balance is shown with "~" (D15).
 
-**Free money** = Σ balances in the base currency. A card in the other currency is converted with `latestCached()` (D12) via `MoneyMath`. If there is no cached rate, those cards are left out and `approximate = true` ("bez kurzu"). `approximate` is also true if any card has `rowsWithoutRate > 0`.
+**Free money** = Σ balances in the base currency. A card in the other currency is converted with `latestCached()` (D12) via `MoneyMath`; a negative balance is converted as is (5.1: f(−x) = −f(x)). If there is no cached rate, those cards are left out and `approximate = true` ("bez kurzu"). `approximate` is also true if any card was converted, or any card has `rowsWithoutRate > 0` or `convertedRows > 0`. When `approximate`, the total is shown with "~".
 
 UNRECOGNIZED rows and rows with `card_id = NULL` do not affect any card.
 
@@ -638,7 +677,7 @@ UNRECOGNIZED rows and rows with `card_id = NULL` do not affect any card.
 
 Month range: `[month.atDay(1) 00:00, month.plusMonths(1).atDay(1) 00:00)` in `clock.zone`, as epoch millis; filter on `occurred_at`. `col` = `amount_eur_minor` if base is EUR, else `amount_uah_minor`.
 
-- Income = `COALESCE(SUM(col),0)` over `type = 'INCOME'`; Expenses = the same over `type = 'EXPENSE'`. TRANSFER and UNRECOGNIZED are never counted (F6-01). `excludedWithoutRate` = count of INCOME/EXPENSE rows in the month with `col IS NULL`. If it is > 0, the screen shows "N záznamov bez kurzu nie je započítaných".
+- Income = `COALESCE(SUM(col),0)` over `type = 'INCOME'`; Expenses = the same over `type = 'EXPENSE'`. TRANSFER and UNRECOGNIZED are never counted (F6-01). `excludedWithoutRate` = count of INCOME/EXPENSE rows in the month with `col IS NULL`. If it is > 0, the screen shows "N záznamov bez kurzu nie je započítaných". `approximate` = at least one counted INCOME/EXPENSE row in the month has `currency ≠ base`; then income, expenses, balance and the category amounts that include such a row are shown with "~" (D15).
 - Balance = Income − Expenses. `sign` = POSITIVE (> 0), NEGATIVE (< 0), ZERO. UI: POSITIVE → green `#2E7D32` with "+"; NEGATIVE → red `#C62828` with "−"; ZERO → `MaterialTheme.colorScheme.onSurface`, no sign (F6-01…F6-03).
 - Category slices: `SUM(col)` per `category_id` for EXPENSE rows; only sums > 0; sorted by amount desc, then name asc. `percent = divHalfUp(amount × 100, expenses)` (120,00/186,00 → 65, F6-10). Largest = first slice; if there is none, show "—".
 - Average daily expense = `divHalfUp(expenses, days)`, where `days = daysForAverage(month, today)`: a past month → its length; the current month → `today.dayOfMonth` (inclusive); a future month → 0. If `days == 0` → 0. Never NaN, never division by zero (F6-04, F6-09).
@@ -650,14 +689,14 @@ Month range: `[month.atDay(1) 00:00, month.plusMonths(1).atDay(1) 00:00)` in `cl
 
 Navigation: `Scaffold` with a bottom bar of 4 destinations: **Prehľad** (report, start), **Transakcie**, **Karty**, **Nastavenia**. Extra routes: `editor/{id?}?type=…`, `cardEditor/{id?}`, `categories`, `rules`, `transactions?month=&categoryId=&cardId=`. A FAB "+" on Transakcie opens the editor.
 
-Shared components: `MonthSwitcher` ("‹ september 2026 ›", Slovak month names in the nominative case, from strings), `MoneyText` (uses `MoneyFormatter`), `Badge` (small chips "Nerozpoznané", "bez kurzu", "vyber kartu"), `PieChart` (`Canvas`, `drawArc` per slice, a fixed palette of 8 colours that repeats, an empty state circle in `outlineVariant` when there are no expenses).
+Shared components: `MonthSwitcher` ("‹ september 2026 ›", Slovak month names in the nominative case, from strings), `MoneyText` (uses `MoneyFormatter`; parameter `approximate: Boolean` prefixes "~" per 4.5 / D15), `Badge` (small chips "Nerozpoznané", "bez kurzu", "vyber kartu"), `PieChart` (`Canvas`, `drawArc` per slice, a fixed palette of 8 colours that repeats, an empty state circle in `outlineVariant` when there are no expenses).
 
 | Screen | Content | Basis |
 |---|---|---|
 | **Prehľad** | MonthSwitcher; three KPI rows: Príjmy, Výdavky, Bilancia (coloured as in 6.8); "Priemerný denný výdavok"; "Najväčšia kategória: <name> (<p> %)"; pie chart; category list (name, amount, %), each row clickable; "bez kurzu" note if needed. | S4.1–S4.4, F6 |
 | **Transakcie** | MonthSwitcher; filter chips for category and card (dropdowns, "Všetky" option); list rows: date, merchant or category or "Prevod: A → B", base-currency amount (expense as −, income as +, transfer neutral), original amount in small text when its currency ≠ base, badges. Tap → editor. Empty state text. | S2.4, F1-05, F3-07, F3-08 |
 | **Editor** | Type segmented control (Výdavok / Príjem / Prevod); amount (`AmountInput`, decimal keyboard); currency (EUR/UAH); date (Material3 DatePicker); card (dropdown); for Prevod: target card and, if the currencies differ, "Prijatá suma"; category (dropdown filtered by kind; optional for Výdavok = auto); merchant; note. For UNRECOGNIZED rows: a read-only "Pôvodný text notifikácie" box showing `raw_title` + `raw_text`. Shows the stored rate and rate date read-only ("Kurz NBU 50,0000 zo dňa 20. 9. 2026") or "bez kurzu". Buttons Uložiť / Vymazať (with confirmation). Validation errors are shown inline. | S2.1, S2.2, F1-07, F3-05 |
-| **Karty** | Header card "Voľné peniaze" (free money in base, "≈" prefix when approximate); list of cards: name, bank, balance in the card's currency, note "vrátane záznamov bez kurzu"; tap → card editor; FAB → add. Empty state: "Pridaj prvú kartu". | S3 |
+| **Karty** | Header card "Voľné peniaze" (free money in base, "~" prefix when approximate); list of cards: name, bank, balance in the card's own currency ("~" when `convertedRows > 0`), note "vrátane záznamov bez kurzu"; tap → card editor; FAB → add. Empty state: "Pridaj prvú kartu". | S3 |
 | **Card editor** | name, bank, currency (only when creating), initial balance. | S3.1 |
 | **Nastavenia** | (1) Notification access: status "Povolený ✓ / Nepovolený", button "Otvoriť nastavenia", plus a short guide that includes: *on Android 13+ for an APK installed outside Google Play, first open App info › ⋮ › "Povoliť obmedzené nastavenia"*. (2) Battery: status and button. (3) Základná mena: EUR / UAH segmented control. (4) Button "Stiahnuť kurzy" plus the date of the latest cached rate. (5) Links to Kategórie and Pravidlá. | S5.1–S5.3 |
 | **Kategórie** | Two sections (Výdavky / Príjmy); add, rename; delete for non-default (confirmation says that transactions move to the default category). | S5.3 |
@@ -693,8 +732,8 @@ Mock rates unless stated: base EUR; D = 2026-09-20 → 50.0000; D+1 = 2026-09-21
 | F3-03 **(amended)** | Base EUR. Add expense 12,40 EUR. | Base 12,40 €. **No `RateSource.fetch` call while adding.** If the exact-date rate is cached, `rate_x10000` = that rate and the UAH snapshot is filled; otherwise both are NULL and a sync is enqueued. (Original wording "rate 1,0000" superseded by D2.) | Auto `TransactionRepositoryTest` (fake source counts calls) |
 | F3-04 | 1 000,00 UAH on D and 1 000,00 UAH on D+1. | 20,00 € @50.0000 and 19,61 € @51.0000; today's date not used. | Auto |
 | F3-05 | After F3-04, today's rate 60.0000 is added; run sync; open both; change the first to 2 000,00 UAH. | After sync: 20,00 €/50.0000 and 19,61 €/51.0000 unchanged. After edit: 40,00 €, rate still 50.0000. | Auto |
-| F3-06 | Cache has D+1 (51), not D+2; source returns nothing for D+2. Add 1 000,00 UAH on D+2. | 19,61 €; rate 51.0000; rate_date D+1. | Auto |
-| F3-07 | Empty rate table, no network. Add 1 000,00 UAH. Then network on, run sync. | Before: saved with original 1 000,00 UAH, marked "bez kurzu", no crash. After: mark gone; base amount uses the NBU rate of the payment day. | Auto `RateSyncTest` / `TransactionRepositoryTest` |
+| F3-06 | Cache has D+1 (51), not D+2. (a) The source answers `NoRateForDate` for D+2. Add 1 000,00 UAH on D+2. (b) The source is offline (`Failed`). Add 1 000,00 UAH on D+2 by hand. | (a) 19,61 €; rate 51.0000; rate_date D+1; `rate_provisional = false`; a later sync does not change it. (b) 19,61 € shown as "~"; rate 51.0000; rate_date D+1; `rate_provisional = true`; a sync is enqueued. | Auto `RateResolverTest` / `TransactionRepositoryTest` |
+| F3-07 **(amended)** | (a) Empty rate table, no network. Add 1 000,00 UAH on D. Run sync while NBU still fails. Then NBU answers 50.0000 for D; run sync. (b) Cache has D−1 (48.0000), NBU fails. Add 1 000,00 UAH on D by hand → provisional rate from D−1. Then NBU answers 50.0000 for D; run sync. | (a) Before: saved with original 1 000,00 UAH, marked "bez kurzu", no crash. After the failing sync: still NULL rate and "bez kurzu"; no other day's rate written; sync reports failure (worker retries). After the successful sync: mark gone; 20,00 €, shown as "~"; rate 50.0000; rate_date D; `rate_provisional = false`. (b) After the successful sync: the provisional 48.0000 / D−1 is replaced by 50.0000 / D, `rate_provisional = false`, 20,00 €; other columns (amount, category, note) unchanged. | Auto `RateSyncTest` / `TransactionRepositoryTest` |
 | F3-08 | Offline. Rows 1 000,00 UAH and 12,40 EUR on D (rate 50 cached). Switch base to UAH. | Shows 1 000,00 UAH and 620,00 UAH; stored amounts and rates unchanged; works offline. | Auto (repo + report in UAH) |
 | F3-09 | Real NBU API, UAH expenses on 3 different days (weekday, Saturday, Sunday). Compare with the browser `bank.gov.ua/NBUStatService/v1/statdirectory/exchange?valcode=EUR&date=YYYYMMDD&json`. | Stored rate = `rate` of that day to 4 decimals, or the date of the older rate used is shown. | Auto `NbuRateSourceTest` (JSON parsing of a recorded response) + Manual M-09 |
 
@@ -750,7 +789,7 @@ Entities, converters, DAOs, `PaySpyDatabase` (version 1, exportSchema), seed cal
 
 **Step 4 – Rates.**
 `RateSource`, `NbuApi`, `NbuRateSource`, `RateResolver`, `RateRepository` (`latestCached`, `syncPending`, enqueue/schedule), `RateSyncWorker`, `SettingsRepository`; wiring in `AppContainer`; `schedulePeriodic()` in `PaySpyApp`. Check the NBU URL against the official documentation and record the result.
-*Tests:* `RateResolverTest` (exact hit, fetch-and-cache, fallback with its own date (F3-06), None, NONE policy never calls the source); `NbuRateSourceTest` (parse `[{"r030":978,"txt":"Євро","rate":48.1234,"cc":"EUR","exchangedate":"20.09.2026"}]` → 481234; empty array → null; malformed → null); `RateSyncTest` (Robolectric; calls `syncPending()` directly: fills NULL rows, does not touch rows with a rate, F3-05 step 2, F3-07).
+*Tests:* `RateResolverTest` (exact hit, fetch-and-cache, F3-06 a and b, `Fallback.NEVER` / `IF_NO_RATE` / `ALSO_ON_FAILURE`, the 7-day walk-back, None, NONE policy never calls the source); `NbuRateSourceTest` (parse `[{"r030":978,"txt":"Євро","rate":48.1234,"cc":"EUR","exchangedate":"20.09.2026"}]` → `Rate(481234)`; empty array → `NoRateForDate`; malformed, HTTP error or exception → `Failed`); `RateSyncTest` (Robolectric; calls `syncPending()` directly: fills NULL rows, does not touch rows with a final rate, replaces provisional rates, writes nothing when the source fails, F3-05 step 2, F3-07 a and b, the race guard of 5.2 for concurrent edits of amount, date and type, one failing row does not stop the others). The schema JSON is regenerated with `rate_provisional` (4.8). No automated test may run `RateSyncWorker` against the real `NbuRateSource`.
 
 **Step 5 – Transactions, cards, categories, rules repositories.**
 `TransactionRepository`, `CardRepository`, `CategoryRepository`, `RuleRepository`, `CategoryMatcher`, `BalanceCalculator`; validation (4.5); logic from 6.2, 6.6, 6.7.
@@ -806,7 +845,7 @@ Collect ≥ 20 anonymised real Google Wallet notifications per bank (replace car
 
 Shared test helpers in `app/src/test/java/sk/payspy/testutil/`:
 - `MutableClock(instant, zone = ZoneId.of("Europe/Bratislava"))`: a `java.time.Clock` with `advanceBy(Duration)` and `set(Instant)`.
-- `FakeRateSource(rates: MutableMap<LocalDate, Long>, online: Boolean = true)`: counts `fetch` calls; returns null when `online = false`.
+- `FakeRateSource(rates: MutableMap<LocalDate, Long>, online: Boolean = true)`: counts `fetch` calls; returns `FetchResult.Failed` when `online = false`, `NoRateForDate` for a date missing from `rates`, else `Rate`.
 - `TestDb`: builds an in-memory `PaySpyDatabase` and runs the seed callback.
 - `T6Fixture`: inserts the T6 set (section 8) with the needed cards (Tatra EUR, monobank UAH) and categories.
 
@@ -827,7 +866,7 @@ Rules:
 | R3 | Battery optimisation or OEM task killers unbind the listener. | Missed payments (S1.4). | Battery hint in Settings; `onListenerConnected` processes `activeNotifications`; manual check M-01/M-03. |
 | R4 | The listener is bound before the first unlock after a reboot (credential storage locked). | The DB cannot open, so the notification is lost. | The listener is not direct-boot aware, so the system binds it after unlock. `onListenerConnected` replays active notifications. Exceptions are caught and logged, never crash. |
 | R5 | NBU API URL/shape differs or the service is down. | No rates; rows stay "bez kurzu". | Rows are still saved with the original amount; WorkManager retries; URL checked in step 4; the report shows how many rows are excluded. |
-| R6 | Fallback to an old cached rate (D6) when the network is missing for a long time during manual entry. | A slightly wrong base amount that is never corrected (rates are immutable). | Capture never uses fallback (cache-exact only, then sync). The editor shows the rate date used, so the user sees it. |
+| R6 | NBU cannot be reached (outage, timeout, no network), so a row would get another day's rate. | A wrong base amount that is never corrected. | Neither capture nor sync ever stores another day's rate because of a failure: capture uses the exact cached rate or nothing, and sync leaves the row unchanged and retries. Only manual entry may store an earlier cached rate, marked `rate_provisional`; sync replaces it with the payment day's rate as soon as NBU answers (6.2, F3-07). An earlier day's rate becomes final only when NBU itself says the payment day has no rate (D6). All converted amounts are shown with "~" (D15), and the editor shows the rate date. Remaining risk: the bank's own rate differs from NBU's; this is accepted, and "~" shows it. |
 | R7 | Two UAH cards (monobank, Sense) make UAH payments ambiguous. | Many "vyber kartu" rows. | Explicit badge plus a quick card picker in the editor; revisit when the E1 samples show whether Wallet includes a card hint. |
 | R8 | Destructive DB migration or a change of signing key. | Total data loss (there is no backup). | `fallbackToDestructiveMigration` forbidden; schemas committed; README warns about the signing key. |
 | R9 | Race between two near-simultaneous notifications. | A duplicate row. | Global `Mutex` + `withTransaction` around check-and-insert. |

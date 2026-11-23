@@ -13,8 +13,7 @@ import sk.payspy.domain.TxType
 
 /** In-memory database with the seed callback (tests only allow main-thread queries). */
 object TestDb {
-    fun create(): PaySpyDatabase {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+    fun create(ctx: Context = ApplicationProvider.getApplicationContext<Context>()): PaySpyDatabase {
         return Room.inMemoryDatabaseBuilder(ctx, PaySpyDatabase::class.java)
             .allowMainThreadQueries()
             .addCallback(SeedCallback())

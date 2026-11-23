@@ -138,12 +138,29 @@ interface TransactionDao {
     )
     suspend fun cardFlows(cardId: Long, cardCurrency: Currency): CardFlowRow
 
-    /** 6.2 syncPending: EXPENSE/INCOME rows that still have no stored rate. */
+    /** 6.2 syncPending: EXPENSE/INCOME rows without a stored rate or with a provisional one. */
     @Query(
-        """SELECT * FROM transactions WHERE type IN ('EXPENSE', 'INCOME') AND rate_x10000 IS NULL
-           ORDER BY occurred_at, id"""
+        """SELECT * FROM transactions WHERE type IN ('EXPENSE', 'INCOME')
+           AND (rate_x10000 IS NULL OR rate_provisional = 1) ORDER BY occurred_at, id"""
     )
     suspend fun getRowsWithoutRate(): List<TransactionEntity>
+
+    /**
+     * Conditional rate write (5.2, F3-05): only touches the rate columns and snapshots, and only if the row is
+     * still an EXPENSE/INCOME with the date, amount and currency the snapshots were computed from and still
+     * has no rate or a provisional one. Sets rate_provisional = 0. Returns rows changed.
+     */
+    @Query(
+        """UPDATE transactions SET rate_x10000 = :rate, rate_date = :rateDate, rate_provisional = 0,
+           amount_eur_minor = :eurMinor, amount_uah_minor = :uahMinor
+           WHERE id = :id AND type IN ('EXPENSE', 'INCOME') AND occurred_at = :occurredAt
+           AND amount_minor = :amountMinor AND currency = :currency
+           AND (rate_x10000 IS NULL OR rate_provisional = 1)"""
+    )
+    suspend fun applyFinalRate(
+        id: Long, rate: Long, rateDate: java.time.LocalDate, eurMinor: Long, uahMinor: Long,
+        occurredAt: Long, amountMinor: Long, currency: Currency,
+    ): Int
 
     /** 4.3 category deletion: move rows to the default category of the same kind. */
     @Query("UPDATE transactions SET category_id = :toId WHERE category_id = :fromId")

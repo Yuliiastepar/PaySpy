@@ -47,6 +47,8 @@ data class TransactionEntity(
     @ColumnInfo(name = "amount_uah_minor") val amountUahMinor: Long? = null,
     @ColumnInfo(name = "rate_x10000") val rateX10000: Long? = null,
     @ColumnInfo(name = "rate_date") val rateDate: LocalDate? = null,
+    /** true = earlier day's cached rate stored because NBU was unreachable (manual entry only); sync replaces it (4.5, 6.2). */
+    @ColumnInfo(name = "rate_provisional", defaultValue = "0") val rateProvisional: Boolean = false,
     @ColumnInfo(name = "raw_title") val rawTitle: String? = null,
     @ColumnInfo(name = "raw_text") val rawText: String? = null,
 )

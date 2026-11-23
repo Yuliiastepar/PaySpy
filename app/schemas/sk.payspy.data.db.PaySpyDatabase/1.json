@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 1,
-    "identityHash": "2b2e5bc3125515fa6275805b22d95d7b",
+    "identityHash": "e1014522cbb5ac36b6bb0ece26a309e6",
     "entities": [
       {
         "tableName": "card",
@@ -162,7 +162,7 @@
       },
       {
         "tableName": "transactions",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `type` TEXT NOT NULL, `source` TEXT NOT NULL, `occurred_at` INTEGER NOT NULL, `received_at` INTEGER, `created_at` INTEGER NOT NULL, `card_id` INTEGER, `transfer_card_id` INTEGER, `category_id` INTEGER, `merchant` TEXT, `merchant_key` TEXT, `note` TEXT, `amount_minor` INTEGER, `currency` TEXT, `transfer_amount_minor` INTEGER, `amount_eur_minor` INTEGER, `amount_uah_minor` INTEGER, `rate_x10000` INTEGER, `rate_date` TEXT, `raw_title` TEXT, `raw_text` TEXT, FOREIGN KEY(`card_id`) REFERENCES `card`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`transfer_card_id`) REFERENCES `card`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`category_id`) REFERENCES `category`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `type` TEXT NOT NULL, `source` TEXT NOT NULL, `occurred_at` INTEGER NOT NULL, `received_at` INTEGER, `created_at` INTEGER NOT NULL, `card_id` INTEGER, `transfer_card_id` INTEGER, `category_id` INTEGER, `merchant` TEXT, `merchant_key` TEXT, `note` TEXT, `amount_minor` INTEGER, `currency` TEXT, `transfer_amount_minor` INTEGER, `amount_eur_minor` INTEGER, `amount_uah_minor` INTEGER, `rate_x10000` INTEGER, `rate_date` TEXT, `rate_provisional` INTEGER NOT NULL DEFAULT 0, `raw_title` TEXT, `raw_text` TEXT, FOREIGN KEY(`card_id`) REFERENCES `card`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`transfer_card_id`) REFERENCES `card`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`category_id`) REFERENCES `category`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
         "fields": [
           {
             "fieldPath": "id",
@@ -277,6 +277,13 @@
             "columnName": "rate_date",
             "affinity": "TEXT",
             "notNull": false
+          },
+          {
+            "fieldPath": "rateProvisional",
+            "columnName": "rate_provisional",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           },
           {
             "fieldPath": "rawTitle",
@@ -423,7 +430,7 @@
     "views": [],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '2b2e5bc3125515fa6275805b22d95d7b')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'e1014522cbb5ac36b6bb0ece26a309e6')"
     ]
   }
 }

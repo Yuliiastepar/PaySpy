@@ -19,11 +19,15 @@ import sk.payspy.testutil.TestDb
 class RateResolverTest {
     private lateinit var db: PaySpyDatabase
     private val d = LocalDate.of(2026, 9, 20)
+    private val clock = sk.payspy.testutil.MutableClock(
+        d.plusDays(5).atTime(10, 0).atZone(java.time.ZoneId.of("Europe/Bratislava")).toInstant(),
+    )
+    private val future = d.plusDays(5).plusDays(2) // today + 2
 
     @Before fun setUp() { db = TestDb.create() }
     @After fun tearDown() { db.close() }
 
-    private fun resolver(src: RateSource) = RateResolver(db.exchangeRateDao(), src)
+    private fun resolver(src: RateSource) = RateResolver(db.exchangeRateDao(), src, clock)
     private suspend fun cached(date: LocalDate) = db.exchangeRateDao().getByDate(date)?.uahPerEurX10000
 
     @Test fun `exact hit in cache does not call the source`() = runBlocking {
@@ -57,7 +61,7 @@ class RateResolverTest {
         assertEquals(1, src.calls)
     }
 
-    @Test fun `F3-06b walk-back fetches earlier days and caches the found one`() = runBlocking {
+    @Test fun `walk-back fetches earlier days and caches the found one`() = runBlocking {
         val src = FakeRateSource(mutableMapOf(d to 490000L))
         // d+2 (Sunday-like) and d+1 have no rate; d has one
         val r = resolver(src).resolve(d.plusDays(2), NetworkPolicy.FULL, Fallback.IF_NO_RATE)
@@ -65,6 +69,52 @@ class RateResolverTest {
         assertEquals(listOf(d.plusDays(2), d.plusDays(1), d), src.fetchedDates)
         assertEquals(490000L, cached(d))
         assertNull(cached(d.plusDays(2)))
+    }
+
+    @Test fun `F3-06b NBU unreachable gives a provisional earlier cached rate for the day after the cached one`() = runBlocking {
+        db.exchangeRateDao().upsert(ExchangeRateEntity(d.plusDays(1), 510000))
+        val src = FakeRateSource(online = false)
+        val r = resolver(src).resolve(d.plusDays(2), NetworkPolicy.FAST, Fallback.ALSO_ON_FAILURE)
+        assertEquals(RateLookup.Found(d.plusDays(1), 510000, true), r)
+        assertNull(cached(d.plusDays(2)))
+    }
+
+    @Test fun `future date with a published exact rate is fetched, cached and final`() = runBlocking {
+        val src = FakeRateSource(mutableMapOf(future to 520000L))
+        assertEquals(RateLookup.Found(future, 520000, false), resolver(src).resolve(future, NetworkPolicy.FULL, Fallback.ALSO_ON_FAILURE))
+        assertEquals(520000L, cached(future))
+    }
+
+    @Test fun `future date with a cached exact rate does not call the source`() = runBlocking {
+        db.exchangeRateDao().upsert(ExchangeRateEntity(future, 520000))
+        val src = FakeRateSource()
+        assertEquals(RateLookup.Found(future, 520000, false), resolver(src).resolve(future, NetworkPolicy.NONE, Fallback.NEVER))
+        assertEquals(0, src.calls)
+    }
+
+    @Test fun `future date without exact rate gives None with every fallback, no walk-back and no provisional rate`() = runBlocking {
+        db.exchangeRateDao().upsert(ExchangeRateEntity(d, 500000)) // an earlier rate is cached
+        for (fallback in Fallback.values()) {
+            val noRate = FakeRateSource() // NoRateForDate
+            assertEquals(RateLookup.None, resolver(noRate).resolve(future, NetworkPolicy.FULL, fallback))
+            assertEquals(listOf(future), noRate.fetchedDates)
+
+            val failed = FakeRateSource(online = false)
+            assertEquals(RateLookup.None, resolver(failed).resolve(future, NetworkPolicy.FAST, fallback))
+            assertEquals(listOf(future), failed.fetchedDates)
+
+            val none = FakeRateSource()
+            assertEquals(RateLookup.None, resolver(none).resolve(future, NetworkPolicy.NONE, fallback))
+            assertEquals(0, none.calls)
+        }
+        assertNull(cached(future))
+    }
+
+    @Test fun `today is not a future date and still walks back`() = runBlocking {
+        val today = d.plusDays(5)
+        db.exchangeRateDao().upsert(ExchangeRateEntity(today.minusDays(1), 510000))
+        val r = resolver(FakeRateSource()).resolve(today, NetworkPolicy.FULL, Fallback.IF_NO_RATE)
+        assertEquals(RateLookup.Found(today.minusDays(1), 510000, false), r)
     }
 
     @Test fun `NoRateForDate with NEVER gives None without walking back`() = runBlocking {

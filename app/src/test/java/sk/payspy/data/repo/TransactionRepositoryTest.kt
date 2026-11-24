@@ -142,6 +142,17 @@ class TransactionRepositoryTest {
         assertTrue(f.syncEnqueued())
     }
 
+    @Test fun `future-dated expense with an earlier rate cached and NBU offline is saved bez kurzu with no rate stored`() = runBlocking {
+        val card = f.card("Tatra", Currency.EUR)
+        f.cache(f.d, 500_000)
+        f.source.online = false
+        val r = row(f.tx.addManual(expense(f.today.plusDays(2), 100_000, card = card)))
+        assertNull(r.rateX10000); assertNull(r.rateDate); assertNull(r.amountEurMinor)
+        assertFalse(r.rateProvisional)
+        assertEquals(100_000L, r.amountUahMinor)
+        assertTrue(f.syncEnqueued())
+    }
+
     @Test fun `F3-07a offline with an empty cache saves without a rate and sync fills it later`() = runBlocking {
         val card = f.card("Tatra", Currency.EUR)
         f.source.online = false

@@ -35,7 +35,7 @@ class NbuRateSourceTest {
             override suspend fun rate(valcode: String, date: String): List<NbuRateDto> {
                 assertEquals("EUR", valcode)
                 assertEquals("20260920", date)
-                return listOf(NbuRateDto(rate = 50.0, cc = "EUR"))
+                return listOf(NbuRateDto(rate = 50.0, cc = "EUR", exchangedate = "20.09.2026"))
             }
         })
         assertEquals(FetchResult.Rate(500000L), ok.fetch(LocalDate.of(2026, 9, 20)))
@@ -47,5 +47,17 @@ class NbuRateSourceTest {
             override suspend fun rate(valcode: String, date: String): List<NbuRateDto> = throw java.io.IOException("offline")
         })
         assertEquals(FetchResult.Failed, failing.fetch(LocalDate.of(2026, 9, 20)))
+    }
+
+    private fun answering(vararg dto: NbuRateDto) = NbuRateSource(object : NbuApi {
+        override suspend fun rate(valcode: String, date: String): List<NbuRateDto> = dto.toList()
+    })
+
+    @Test fun `exchangedate different from the requested date gives Failed`() = runBlocking {
+        val day = LocalDate.of(2026, 9, 20)
+        assertEquals(FetchResult.Failed, answering(NbuRateDto(50.0, "19.09.2026", "EUR")).fetch(day))
+        assertEquals(FetchResult.Failed, answering(NbuRateDto(50.0, null, "EUR")).fetch(day))
+        assertEquals(FetchResult.Failed, answering(NbuRateDto(50.0, "garbage", "EUR")).fetch(day))
+        assertEquals(FetchResult.Rate(500000L), answering(NbuRateDto(50.0, "20.09.2026", "EUR")).fetch(day))
     }
 }

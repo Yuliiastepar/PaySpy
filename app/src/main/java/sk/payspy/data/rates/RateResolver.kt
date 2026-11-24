@@ -1,5 +1,6 @@
 package sk.payspy.data.rates
 
+import java.time.Clock
 import java.time.LocalDate
 import kotlinx.coroutines.withTimeoutOrNull
 import sk.payspy.data.db.dao.ExchangeRateDao
@@ -18,12 +19,14 @@ sealed interface RateLookup {
     data object None : RateLookup
 }
 
-class RateResolver(private val dao: ExchangeRateDao, private val source: RateSource) {
+class RateResolver(private val dao: ExchangeRateDao, private val source: RateSource, private val clock: Clock) {
 
     /** Design 5.2. Step numbers in the comments refer to the algorithm in the design document. */
     suspend fun resolve(date: LocalDate, network: NetworkPolicy, fallback: Fallback): RateLookup {
         // 1) exact date in cache
         dao.getByDate(date)?.let { return RateLookup.Found(it.rateDate, it.uahPerEurX10000, false) }
+        // 0) a date after today only ever gets its own exact rate: no walk-back, no provisional rate
+        if (date.isAfter(clock.instant().atZone(clock.zone).toLocalDate())) return resolveFuture(date, network)
         // 2) NONE counts as "not reached"
         if (network != NetworkPolicy.NONE) {
             val outcome = when (network) {
@@ -33,6 +36,20 @@ class RateResolver(private val dao: ExchangeRateDao, private val source: RateSou
             if (outcome is Outcome.Done) return outcome.lookup
         }
         return notReached(date, fallback)
+    }
+
+    /** Step 0 (design 1.3, D6): exact cache hit was already checked; only a published exact rate counts. */
+    private suspend fun resolveFuture(date: LocalDate, network: NetworkPolicy): RateLookup {
+        if (network == NetworkPolicy.NONE) return RateLookup.None
+        val result = when (network) {
+            NetworkPolicy.FAST -> withTimeoutOrNull(2_000) { source.fetch(date) }
+            else -> source.fetch(date)
+        }
+        if (result is FetchResult.Rate) {
+            dao.upsert(ExchangeRateEntity(date, result.rateX10000))
+            return RateLookup.Found(date, result.rateX10000, false)
+        }
+        return RateLookup.None
     }
 
     private sealed interface Outcome {

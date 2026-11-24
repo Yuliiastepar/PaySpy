@@ -34,7 +34,7 @@ class CaptureServiceTest {
     private val wallet = AllowedPackages.GOOGLE_WALLET
     private val t = 1_800_000_000_000L
 
-    private fun service(db: PaySpyDatabase, resolver: RateResolver = RateResolver(db.exchangeRateDao(), f.source)) =
+    private fun service(db: PaySpyDatabase, resolver: RateResolver = RateResolver(db.exchangeRateDao(), f.source, f.clock)) =
         CaptureService(
             db, f.clock, resolver, f.rateRepository,
             db.merchantRuleDao(), db.cardDao(), db.transactionDao(),

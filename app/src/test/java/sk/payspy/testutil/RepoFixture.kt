@@ -49,7 +49,7 @@ class RepoFixture {
             File(ctx.cacheDir, "settings-${UUID.randomUUID()}.preferences_pb")
         }
         settings = SettingsRepository(store)
-        val resolver = RateResolver(db.exchangeRateDao(), source)
+        val resolver = RateResolver(db.exchangeRateDao(), source, clock)
         rateRepository = RateRepository(
             resolver, db.exchangeRateDao(), db.transactionDao(), clock, WorkManager.getInstance(ctx),
         )

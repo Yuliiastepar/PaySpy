@@ -6,7 +6,7 @@ import retrofit2.http.Query
 
 /**
  * NBU statdirectory API, base URL https://bank.gov.ua/.
- * URL shape checked against the NBU documentation and a live request:
+ * The URL and the response shape were confirmed by a live request in the step-4 verification (23 November 2026):
  * /NBUStatService/v1/statdirectory/exchange?valcode=EUR&date=20250920&json
  */
 interface NbuApi {

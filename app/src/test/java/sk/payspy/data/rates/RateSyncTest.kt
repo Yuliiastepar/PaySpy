@@ -45,7 +45,7 @@ class RateSyncTest {
         WorkManagerTestInitHelper.initializeTestWorkManager(ctx, Configuration.Builder().build())
         db = TestDb.create()
         repo = RateRepository(
-            RateResolver(db.exchangeRateDao(), source), db.exchangeRateDao(), db.transactionDao(),
+            RateResolver(db.exchangeRateDao(), source, clock), db.exchangeRateDao(), db.transactionDao(),
             clock, WorkManager.getInstance(ctx),
         )
     }
@@ -70,7 +70,7 @@ class RateSyncTest {
         )
     }
 
-    @Test fun `F3-07 fills rows without rate after network returns`() = runBlocking {
+    @Test fun `F3-07a fills rows without rate after network returns`() = runBlocking {
         source.online = false
         val id = expense(d, 100000)
         assertTrue(repo.syncPending().isFailure)
@@ -84,6 +84,29 @@ class RateSyncTest {
         assertEquals(d, row.rateDate)
         assertEquals(2000L, row.amountEurMinor)
         assertEquals(100000L, row.amountUahMinor)
+    }
+
+    @Test fun `a future-dated row without a rate leaves syncPending successful and unchanged, and is filled once its date has come`() = runBlocking {
+        val future = today.plusDays(3)
+        val id = expense(future, 100000)
+        assertTrue(repo.syncPending().isSuccess)
+        val row = db.transactionDao().getById(id)!!
+        assertNull(row.rateX10000); assertNull(row.rateDate); assertNull(row.amountEurMinor)
+        assertEquals(false, row.rateProvisional)
+
+        clock.set(future.atTime(10, 0).atZone(zone).toInstant())
+        source.rates[future] = 500000
+        assertTrue(repo.syncPending().isSuccess)
+        val filled = db.transactionDao().getById(id)!!
+        assertEquals(500000L, filled.rateX10000); assertEquals(future, filled.rateDate)
+        assertEquals(2000L, filled.amountEurMinor)
+    }
+
+    @Test fun `a future-dated row is skipped while a past row without rate still makes sync fail`() = runBlocking {
+        expense(today.plusDays(3), 100000)
+        val past = expense(d, 100000)
+        assertTrue(repo.syncPending().isFailure)
+        assertNull(db.transactionDao().getById(past)!!.rateX10000)
     }
 
     @Test fun `F3-05 sync does not touch rows with a rate`() = runBlocking {
@@ -180,17 +203,23 @@ class RateSyncTest {
         assertEquals(false, row.rateProvisional)
     }
 
-    @Test fun `F3-07a provisional rate is replaced by the payment day rate`() = runBlocking {
+    @Test fun `F3-07b provisional rate is replaced by the payment day rate and other columns are unchanged`() = runBlocking {
         val id = expense(d, 100000, rate = 490000, provisional = true, rateDate = d.minusDays(1))
+        db.transactionDao().getById(id)!!.let { db.transactionDao().update(it.copy(note = "poznámka", merchant = "Tesco")) }
+        val before = db.transactionDao().getById(id)!!
         source.rates[d] = 500000
         assertTrue(repo.syncPending().isSuccess)
         val row = db.transactionDao().getById(id)!!
         assertEquals(500000L, row.rateX10000); assertEquals(d, row.rateDate)
         assertEquals(false, row.rateProvisional)
         assertEquals(2000L, row.amountEurMinor); assertEquals(100000L, row.amountUahMinor)
+        assertEquals(before.amountMinor, row.amountMinor)
+        assertEquals(before.categoryId, row.categoryId)
+        assertEquals("poznámka", row.note)
+        assertEquals("Tesco", row.merchant)
     }
 
-    @Test fun `F3-07b provisional rate stays and sync fails while NBU is unreachable`() = runBlocking {
+    @Test fun `provisional rate stays and sync fails while NBU is unreachable`() = runBlocking {
         val id = expense(d, 100000, rate = 490000, provisional = true, rateDate = d.minusDays(1))
         source.online = false
         assertTrue(repo.syncPending().isFailure)

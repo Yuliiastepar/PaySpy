@@ -11,4 +11,76 @@
     <string name="placeholder_transactions">Transakcie – čoskoro</string>
     <string name="placeholder_cards">Karty – čoskoro</string>
     <string name="placeholder_settings">Nastavenia – čoskoro</string>
+
+    <string-array name="months_nominative">
+        <item>január</item>
+        <item>február</item>
+        <item>marec</item>
+        <item>apríl</item>
+        <item>máj</item>
+        <item>jún</item>
+        <item>júl</item>
+        <item>august</item>
+        <item>september</item>
+        <item>október</item>
+        <item>november</item>
+        <item>december</item>
+    </string-array>
+
+    <string name="common_all">Všetky</string>
+    <string name="common_save">Uložiť</string>
+    <string name="common_cancel">Zrušiť</string>
+    <string name="common_delete">Vymazať</string>
+    <string name="common_back">Späť</string>
+    <string name="common_add">Pridať</string>
+    <string name="common_ok">OK</string>
+    <string name="month_previous">Predchádzajúci mesiac</string>
+    <string name="month_next">Nasledujúci mesiac</string>
+
+    <string name="badge_unrecognized">Nerozpoznané</string>
+    <string name="badge_no_rate">bez kurzu</string>
+    <string name="badge_pick_card">vyber kartu</string>
+
+    <string name="tx_filter_category">Kategória</string>
+    <string name="tx_filter_card">Karta</string>
+    <string name="tx_empty">V tomto mesiaci nie sú žiadne transakcie.</string>
+    <string name="tx_unrecognized_title">Nerozpoznaná notifikácia</string>
+    <string name="tx_transfer_title">Prevod: %1$s → %2$s</string>
+    <string name="tx_add">Pridať transakciu</string>
+    <string name="tx_original_amount">pôvodne %1$s</string>
+    <string name="tx_received_amount">prijaté %1$s</string>
+    <string name="tx_no_card">bez karty</string>
+
+    <string name="editor_title_new">Nová transakcia</string>
+    <string name="editor_title_edit">Upraviť transakciu</string>
+    <string name="editor_type_expense">Výdavok</string>
+    <string name="editor_type_income">Príjem</string>
+    <string name="editor_type_transfer">Prevod</string>
+    <string name="editor_amount">Suma</string>
+    <string name="editor_currency">Mena</string>
+    <string name="editor_date">Dátum</string>
+    <string name="editor_card">Karta</string>
+    <string name="editor_card_source">Zdrojová karta</string>
+    <string name="editor_card_target">Cieľová karta</string>
+    <string name="editor_card_none">Nevybraná</string>
+    <string name="editor_received_amount">Prijatá suma</string>
+    <string name="editor_category">Kategória</string>
+    <string name="editor_category_auto">Automaticky</string>
+    <string name="editor_merchant">Obchodník</string>
+    <string name="editor_note">Poznámka</string>
+    <string name="editor_raw_text">Pôvodný text notifikácie</string>
+    <string name="editor_rate">Kurz NBU %1$s zo dňa %2$s</string>
+    <string name="editor_rate_provisional">Dočasný kurz NBU %1$s zo dňa %2$s (nahradí sa kurzom dňa platby)</string>
+    <string name="editor_rate_none">bez kurzu</string>
+    <string name="editor_loading">Načítavam…</string>
+    <string name="editor_not_found">Záznam neexistuje.</string>
+    <string name="editor_delete_title">Vymazať záznam?</string>
+    <string name="editor_delete_text">Záznam sa natrvalo vymaže.</string>
+
+    <string name="error_amount_invalid">Zadaj platnú sumu, napr. 12,40.</string>
+    <string name="error_card_required">Vyber kartu.</string>
+    <string name="error_transfer_card_required">Vyber cieľovú kartu.</string>
+    <string name="error_transfer_same_card">Zdrojová a cieľová karta musia byť rôzne.</string>
+    <string name="error_transfer_amount_invalid">Zadaj platnú prijatú sumu.</string>
+    <string name="error_save_failed">Záznam sa nepodarilo uložiť.</string>
 </resources>

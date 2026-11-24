@@ -82,7 +82,11 @@ class RateRepository(
             val currency = row.currency ?: return true
             val date = Instant.ofEpochMilli(row.occurredAt).atZone(clock.zone).toLocalDate()
             val found = resolver.resolve(date, NetworkPolicy.FULL, Fallback.IF_NO_RATE)
-            if (found !is RateLookup.Found) return false
+            if (found !is RateLookup.Found) {
+                // A future-dated row has no rate yet (design 1.3): skipped, not unresolved; a later sync picks it up.
+                val today = clock.instant().atZone(clock.zone).toLocalDate()
+                return date.isAfter(today)
+            }
             val s = MoneyMath.snapshots(amount, currency, found.rateX10000)
             val changed = txDao.applyFinalRate(
                 id, found.rateX10000, found.date, s.eurMinor!!, s.uahMinor!!, row.occurredAt, amount, currency,

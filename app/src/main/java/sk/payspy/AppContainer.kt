@@ -40,7 +40,7 @@ class AppContainer(
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val database: PaySpyDatabase by lazy { databaseFactory(appContext) }
     val rateSource: RateSource by lazy { rateSourceFactory() }
-    val rateResolver: RateResolver by lazy { RateResolver(database.exchangeRateDao(), rateSource) }
+    val rateResolver: RateResolver by lazy { RateResolver(database.exchangeRateDao(), rateSource, clock) }
     val rateRepository: RateRepository by lazy {
         RateRepository(
             rateResolver, database.exchangeRateDao(), database.transactionDao(), clock,

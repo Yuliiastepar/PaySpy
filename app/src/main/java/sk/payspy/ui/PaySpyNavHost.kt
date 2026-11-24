@@ -21,7 +21,22 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavType
+import androidx.navigation.navArgument
+import java.time.YearMonth
+import sk.payspy.AppContainer
+import sk.payspy.PaySpyApp
 import sk.payspy.R
+import sk.payspy.data.repo.TxFilter
+import sk.payspy.domain.TxType
+import sk.payspy.ui.editor.TransactionEditorScreen
+import sk.payspy.ui.editor.TransactionEditorViewModel
+import sk.payspy.ui.transactions.TransactionListScreen
+import sk.payspy.ui.transactions.TransactionListViewModel
 
 private enum class Tab(val route: String, @StringRes val label: Int, @StringRes val placeholder: Int) {
     REPORT("report", R.string.nav_report, R.string.placeholder_report),
@@ -30,8 +45,13 @@ private enum class Tab(val route: String, @StringRes val label: Int, @StringRes 
     SETTINGS("settings", R.string.nav_settings, R.string.placeholder_settings),
 }
 
+/** Routes (section 7). The editor and filtered list use optional query arguments. */
+private const val TX_ROUTE = "transactions?month={month}&categoryId={categoryId}&cardId={cardId}"
+private const val EDITOR_ROUTE = "editor?id={id}&type={type}"
+
 @Composable
 fun PaySpyNavHost() {
+    val container = (LocalContext.current.applicationContext as PaySpyApp).container
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
@@ -41,7 +61,7 @@ fun PaySpyNavHost() {
             NavigationBar {
                 Tab.entries.forEach { tab ->
                     NavigationBarItem(
-                        selected = currentRoute == tab.route,
+                        selected = currentRoute?.startsWith(tab.route) == true,
                         onClick = {
                             navController.navigate(tab.route) {
                                 popUpTo(navController.graph.findStartDestination().id) { saveState = true }
@@ -61,8 +81,58 @@ fun PaySpyNavHost() {
             startDestination = Tab.REPORT.route,
             modifier = Modifier.padding(padding),
         ) {
-            Tab.entries.forEach { tab ->
+            Tab.entries.filter { it != Tab.TRANSACTIONS }.forEach { tab ->
                 composable(tab.route) { PlaceholderScreen(stringResource(tab.placeholder)) }
+            }
+            composable(
+                TX_ROUTE,
+                arguments = listOf(
+                    navArgument("month") { type = NavType.StringType; defaultValue = "" },
+                    navArgument("categoryId") { type = NavType.LongType; defaultValue = -1L },
+                    navArgument("cardId") { type = NavType.LongType; defaultValue = -1L },
+                ),
+            ) { entry ->
+                val month = entry.arguments?.getString("month")?.takeIf { it.isNotEmpty() }?.let { YearMonth.parse(it) }
+                val categoryId = entry.arguments?.getLong("categoryId")?.takeIf { it >= 0 }
+                val cardId = entry.arguments?.getLong("cardId")?.takeIf { it >= 0 }
+                val vm: TransactionListViewModel = viewModel(
+                    factory = viewModelFactory {
+                        initializer {
+                            TransactionListViewModel(
+                                container.transactionRepository, container.cardRepository, container.categoryRepository,
+                                container.settingsRepository, container.clock,
+                                initial = if (month != null) TxFilter(month, categoryId, cardId) else null,
+                            )
+                        }
+                    },
+                )
+                TransactionListScreen(
+                    vm,
+                    onOpen = { id -> navController.navigate("editor?id=$id") },
+                    onAdd = { navController.navigate("editor") },
+                )
+            }
+            composable(
+                EDITOR_ROUTE,
+                arguments = listOf(
+                    navArgument("id") { type = NavType.LongType; defaultValue = -1L },
+                    navArgument("type") { type = NavType.StringType; nullable = true; defaultValue = null },
+                ),
+            ) { entry ->
+                val id = entry.arguments?.getLong("id")?.takeIf { it >= 0 }
+                val type = entry.arguments?.getString("type")?.let { name -> TxType.entries.firstOrNull { it.name == name } }
+                val vm: TransactionEditorViewModel = viewModel(
+                    key = "editor-$id-$type",
+                    factory = viewModelFactory {
+                        initializer {
+                            TransactionEditorViewModel(
+                                container.transactionRepository, container.cardRepository, container.categoryRepository,
+                                container.clock, id, type,
+                            )
+                        }
+                    },
+                )
+                TransactionEditorScreen(vm, onClose = { navController.popBackStack() })
             }
         }
     }

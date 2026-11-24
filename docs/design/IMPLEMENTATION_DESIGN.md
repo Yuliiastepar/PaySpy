@@ -1,6 +1,7 @@
 # PaySpy – Implementation Design
 
-*Version 1.4 · 23 November 2026 · Status: ready for implementation*
+*Version 1.5 · 24 November 2026 · Status: ready for implementation*
+*Changes in 1.5: the parser accepts NBSP (U+00A0) and narrow NBSP (U+202F) between the number and the currency (6.3); open retrofits of already-built code are assigned to the first step that depends on them, as that step's first bullets: the parser fix to step 7, the test WorkManager to step 7, the design 1.3 future-date rule in `RateResolver`/`syncPending` and the small step-4 verifier notes to step 9, negative values in `MoneyMath` (design 1.2) to step 10. Signed amounts (refunds) stay open until step 14 (D9). No new steps, no schema change.*
 *Changes in 1.4: new feature "Balance correction" (D17–D19, 1.2, 4.1, 4.2, 4.5, 4.8, 5.1, 5.3, 6.7, 6.8, new 6.9, section 7, F10, step 15, R12, Appendix A). The user enters a card's real balance from the bank app; the difference is stored as an ADJUSTMENT row that counts in card balances and free money but never in income, expenses or the report. Steps 1–14 are not renumbered; step 15 lists the changes to the already-built steps 2–4.*
 *Changes in 1.3: payment dates in the future never get another day's rate and are not a sync failure (D6, 5.2, 6.2, step 4 tests). Reason: NBU also publishes weekend rates, so "no rate for this date" in practice means a future date.*
 *Changes in 1.2: NBU rate is an estimate ("~" marker, D15); new rate rule — no rate is stored when NBU fails, provisional rates are replaced (D6, D7, 4.5 `rate_provisional`, 5.2, 6.2, F3-06, F3-07, R6); card balance in the card's own currency (D16, 4.2, 6.7); negative amounts in conversions (5.1).*
@@ -59,7 +60,7 @@ Sign-in, PIN or biometrics, SMS parsing, parsing of bank-app notifications, back
 | D6 | Missing rate for a day | **NBU answered that the day has no rate** (empty answer; NBU publishes weekend rates too, so this is rare for past dates): the rate of the closest earlier day is used and its date is stored in `rate_date`; this rate is final. **A payment date after today** (`clock`) never gets another day's rate: only that day's exact rate is used once NBU publishes it; until then the row stays "bez kurzu" and this is not a sync failure. **NBU did not answer** (HTTP error, timeout, no network): sync stores nothing and retries later. Only manual entry may store an earlier-day rate in that case, marked provisional; sync replaces it with the payment day's rate as soon as that is available (6.2). *SPEC §6, F3-06, F3-07.* |
 | D7 | Rate after editing amount/date | Never re-fetched. An amount or currency edit recomputes snapshots from the **stored** rate. A **final** rate is never changed; a **provisional** rate is replaced only by sync (6.2). *SPEC §6, F3-05.* |
 | D8 | Card for a captured payment | The only card whose currency equals the payment currency. If there are zero or several, `card_id` stays NULL and the row is marked "vyber kartu". *SPEC §6.* |
-| D9 | Refunds/declined payments | Saved as "Nerozpoznané" until real samples show their format. *SPEC §6.* |
+| D9 | Refunds/declined payments | Saved as "Nerozpoznané" until real samples show their format. *SPEC §6.* Known gap until step 14: the provisional parser ignores a leading sign, so a signed amount such as `−12,40 €` is captured as an expense of 12,40 €. Step 14 decides the refund rule from real samples (design 1.5). |
 | D10 | Transfers between currencies | Both amounts are entered. *SPEC §6.* |
 | D11 | Initial balance date | First app launch; no date is stored. *SPEC §6.* |
 | D12 | Total free money in mixed currencies | A non-base card balance is converted with the **latest cached** NBU rate. |
@@ -633,7 +634,7 @@ Inputs: `title` (expected to be the merchant) and `text` (expected to contain th
 2. If `text` is null/blank → `Unrecognized`.
 3. Find the **first** amount-with-currency match in `text`, in either order:
    - currency token: `€`, `EUR`, `₴`, `UAH`, `грн` or `грн.` (case-insensitive for letters). Any other token (e.g. `XYZ`, `USD`) does not match.
-   - number: `\d{1,3}(?:[   ]\d{3})+(?:[.,]\d{1,2})?` or `\d+(?:[.,]\d{3})*(?:[.,]\d{1,2})?`. Prefix form `TOKEN\s?NUMBER`, suffix form `NUMBER\s?TOKEN`. Token boundaries: a letter token must not be part of a longer word.
+   - number: `\d{1,3}(?:[   ]\d{3})+(?:[.,]\d{1,2})?` or `\d+(?:[.,]\d{3})*(?:[.,]\d{1,2})?`. Prefix form `TOKEN\s?NUMBER`, suffix form `NUMBER[\s\u00A0\u202F]?TOKEN`: between the number and a following token there may be one space, NBSP (U+00A0) or narrow NBSP (U+202F), because Android formats amounts as `12,40 €` with a non-breaking space (design 1.5). Kotlin's `\s` matches neither U+00A0 nor U+202F, so both are listed explicitly. Token boundaries: a letter token must not be part of a longer word.
 4. Normalise the number: remove spaces/NBSP/NNBSP; if both `.` and `,` appear, the **last** one is the decimal separator and the others are grouping; if only one kind appears and the last occurrence is followed by exactly 1–2 digits, it is the decimal separator, otherwise it is grouping. Convert with `BigDecimal(...).setScale(2)` (exact; throws on >2 decimals → caught → `Unrecognized`) → minor units.
 5. Merchant = `title?.trim()`. If it is blank → `Unrecognized`.
 6. Return `Parsed(amountMinor, currency, merchant)`.
@@ -881,6 +882,10 @@ Entities, converters, DAOs, `PaySpyDatabase` (version 1, exportSchema), seed cal
 *Tests:* `NotificationParserTest` (F1-06 a–d, never throws on random/garbage strings, the separator rules of 6.3), `NotificationParserFixturesTest` (loads all three files from the classpath, asserts 100 % match, prints the counts of real vs. synthetic samples).
 
 **Step 7 – Capture.**
+*Fix in already-built code first (design 1.5):*
+- **Step-6 parser, NBSP before the currency (6.3).** In `NotificationParser`, the suffix form accepts one space, U+00A0 or U+202F between the number and the token (`[\s\u00A0\u202F]?` instead of `\s?`). Nothing else in the parser changes; the prefix form and the number patterns stay as they are. *Test* in `NotificationParserTest`: `"12,40\u00A0€"` → 1240 EUR, `"12,40\u202F€"` → 1240 EUR, `"1\u00A0234,56\u00A0€"` → 123456 EUR, `"250,00\u00A0грн"` → 25000 UAH; all earlier parser and fixture tests still pass. *Why here:* capture is the first step that feeds real Wallet text to the parser.
+- **Step-4 test setup, no real WorkManager in tests.** `PaySpyApp.onCreate` calls `schedulePeriodic()`, which also runs under `TestPaySpyApp` against the real WorkManager. `TestPaySpyApp` must initialise the test WorkManager (`WorkManagerTestInitHelper`) before `super.onCreate()`, so no test enqueues real work. *Test* in `CaptureServiceTest`: a captured EXPENSE without a cached rate enqueues `rate-sync-now` (6.4 step 9); one with a cached exact-date rate does not. *Why here:* this step adds the capture path that enqueues sync, and its test has to observe the enqueue.
+
 `AllowedPackages`, `CaptureService` (6.4, 6.5), `PaySpyListener` + manifest entry, `appScope` in `AppContainer`.
 *Tests:* `CaptureServiceTest` (Robolectric, fixed `Clock`, fake `RateSource`): F1-01 fields and `created_at − received_at ≤ 5000`, card auto-pick (one EUR card → picked; two UAH cards → NULL), F1-04, F1-05 (raw text equality and next valid notification processed), re-delivery, F9-01 … F9-08 (F9-08: file-backed DB closed and reopened), F9-10 with `CardRepository`, and F1-07 continued via `TransactionRepository.update`.
 
@@ -889,10 +894,17 @@ Entities, converters, DAOs, `PaySpyDatabase` (version 1, exportSchema), seed cal
 *Tests:* `ReportCalculatorTest` (`daysForAverage` for past/current/future, percent rounding, sign), `ReportRepositoryTest` with the T6 fixture builder: F6-01 … F6-10, plus the report in UAH base for F3-08. F6-07 asserts the Flow emits new values after update/delete.
 
 **Step 9 – UI: Transactions list and Editor.**
+*Fix in already-built code first (design 1.5):*
+- **Step-4 rates, future-date rule of design 1.3 (D6, 5.2 step 0, 6.2).** `RateResolver` takes `clock: Clock` (wired in `AppContainer`). For a date after today in `clock.zone` it only checks the cache for the exact date and, unless the policy is `NONE`, fetches that date: `Rate` → cache it → `Found(final)`; `NoRateForDate`, `Failed` or `NONE` → `None`, with no walk-back and no provisional rate, whatever `fallback` says. `RateRepository.syncPending` skips a future-dated row that gets `None`; it does not count as unresolved. *Tests:* the future-date cases already listed for step 4 that the built code lacks: `RateResolverTest` (future date: exact rate published → `Found` final; `NoRateForDate`, `Failed` and `NONE` with each `Fallback` → `None`, no fetch of an earlier day, no provisional rate even when an earlier rate is cached); `RateSyncTest` (a future-dated row without a rate leaves `syncPending` successful and the row unchanged; after the clock reaches that date and the source has the rate, sync fills it); `TransactionRepositoryTest` (a manual 1 000,00 UAH expense dated today + 2 with an earlier rate cached and the source offline is saved "bez kurzu" with no rate stored). *Why here:* the editor's date picker is the first way to create a future-dated row. Capture uses `NONE`/`NEVER`, where the rule changes nothing, and `postTime` is never in the future.
+- **Step-4 verifier notes (small).** (a) `NbuRateSource` checks that `exchangedate` (`dd.MM.yyyy`) of the answer equals the requested date; a different or missing date → `Failed`, so another day's rate is never cached under the requested date. *Test* in `NbuRateSourceTest`. The editor shows the rate date (section 7), so it must be the date NBU actually published. (b) The comment in `NbuApi.kt` says only what was checked: the URL and response shape were confirmed by a live request in the step-4 verification (23 November 2026). (c) Test names follow section 10: the `RateResolverTest` walk-back test now named `F3-06b …` loses that prefix (it is not scenario F3-06 b), and an `F3-06b`-named test covers F3-06 (b); the `RateSyncTest` test that replaces a provisional rate is named `F3-07b …` and also asserts that amount, category and note are unchanged; no other test carries a mismatched ID.
+
 Navigation host, `TransactionListScreen/ViewModel` (filters, badges, base/original amounts), `TransactionEditorScreen/ViewModel` (all modes of section 7, including completing UNRECOGNIZED rows and validation messages).
 *Tests:* ViewModel tests with fake repositories or a Robolectric DB (filter changes, save of a valid input, an invalid amount gives an error state).
 
 **Step 10 – UI: Cards.**
+*Fix in already-built code first (design 1.5):*
+- **Step-2 `MoneyMath`, negative values (design 1.2, 5.1).** `divHalfUp`, `uahToEur` and `eurToUah` accept `n` of any sign (only `d > 0` is still required); HALF_UP rounds half away from zero, so f(−x) = −f(x). `CardRepository` then drops its `convertSigned` workaround (abs, convert, re-sign) and calls `MoneyMath` directly; free money must give the same results as before. *Tests* in `MoneyMathTest`: every row of the 6.1 table negated gives the negated result; `divHalfUp(−5, 10) = −1`, `divHalfUp(−4, 10) = 0`; `d ≤ 0` still throws. The existing `CardRepositoryTest` free-money cases still pass. *Why here:* the Karty header is the first remaining consumer of free money, the only place where a negative amount is converted.
+
 `CardsScreen`, `CardEditorScreen`, `CardsViewModel` (free-money header, approximate marker).
 *Tests:* ViewModel test for free money in EUR and UAH base.
 
@@ -908,7 +920,7 @@ Notification-access status and guide (including the "restricted settings" hint),
 `README.md` (prerequisites, build, install, adb simulation commands, how to grant notification access to a sideloaded APK, release signing with `keystore.properties`, warning: always sign with the same key or the user loses data on reinstall). `docs/MANUAL_ACCEPTANCE.md`: on-phone checks M-01 (F1-01), M-03 (F1-03), M-05 (F1-05 via `adb shell cmd notification post -S bigtext -t 'Google Wallet' t1 'Platba bola spracovaná'` on a debug build), M-08 (F9-08 with `adb shell am force-stop sk.payspy.debug`), M-09 (F3-09), each with steps and a pass condition.
 
 **Step 14 – Stage E1: real samples (later; a human, not the implementer in this run).**
-Collect ≥ 20 anonymised real Google Wallet notifications per bank (replace card digits with `0000`), add them to the fixtures with `"synthetic": false`, adjust only the regexes in `NotificationParser`, keep `NotificationParserFixturesTest` at 100 %. Also verify how refunds, declined payments and card hints look. F1-02 is accepted only after this step.
+Collect ≥ 20 anonymised real Google Wallet notifications per bank (replace card digits with `0000`), add them to the fixtures with `"synthetic": false`, adjust only the regexes in `NotificationParser`, keep `NotificationParserFixturesTest` at 100 %. Also verify how refunds, declined payments and card hints look. Decide how signed amounts are handled: the provisional parser ignores a leading sign, so `−12,40 €` is captured as an expense of 12,40 € instead of "Nerozpoznané" (D9); fix it here together with the regexes, with a fixture per sign form found. F1-02 is accepted only after this step.
 
 **Step 15 – Balance correction (design 1.4).**
 Implemented after step 13. It does not depend on step 14 (a later human step). Implements D17–D19, 4.5 (ADJUSTMENT validation row), 5.1 (`parseSigned`, `CardFlows`, `BalanceCalculator`), 5.3 (`correctBalance`, `CorrectionResult`, `CardBalance`), 6.7, 6.9, section 7 (Karty, correction dialog, list and editor handling) and F10.
@@ -976,7 +988,7 @@ Rules:
 | S2.1/S2.2 | `transactions` | `TransactionRepository` | 4.5, 6.6 | 5, 9 |
 | S2.3 | `merchant_rule`, `category` | `CategoryMatcher`, `RuleRepository` | 6.4 step 6 | 5, 12 |
 | S2.4 | indexes | `observe(TxFilter)` | – | 5, 9 |
-| S2.5 | snapshots, `rate_*`, `exchange_rate` | `RateResolver`, NBU | 6.1, 6.2 | 4, 5 |
+| S2.5 | snapshots, `rate_*`, `exchange_rate` | `RateResolver`, NBU | 6.1, 6.2 | 4, 5, 9 (1.3 retrofit), 10 (1.2 retrofit) |
 | S3.1–S3.3 | `card` | `CardRepository` | 6.7 | 5, 10 |
 | Balance correction (design 1.4, D17–D19, F10) | `transactions` (`type = ADJUSTMENT`, signed `amount_minor`), `TxType` | `CardRepository.correctBalance`, `CorrectionResult`, `CardBalance.lastCorrectionAt`, `CardFlows.adjustmentMinor`/`provisionalRows`, `AmountInput.parseSigned` | 4.5, 6.7, 6.8, 6.9 | 15 (extends 2, 3, 5, 8, 9, 10; test in 4) |
 | S4.1–S4.4 | – | `ReportRepository` | 6.8 | 8, 11 |

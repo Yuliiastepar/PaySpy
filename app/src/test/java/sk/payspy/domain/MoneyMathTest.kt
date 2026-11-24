@@ -32,8 +32,24 @@ class MoneyMathTest {
         assertEquals(0L, MoneyMath.divHalfUp(0, 7))
     }
 
+    @Test fun `6_1 every table row negated gives the negated result`() {
+        assertEquals(-2000L, MoneyMath.uahToEur(-100000, 500000))
+        assertEquals(-667L, MoneyMath.uahToEur(-33333, 500000))
+        assertEquals(-206L, MoneyMath.uahToEur(-10000, 485000))
+        assertEquals(0L, MoneyMath.uahToEur(-1, 500000))
+        assertEquals(-1961L, MoneyMath.uahToEur(-100000, 510000))
+        assertEquals(-62000L, MoneyMath.eurToUah(-1240, 500000))
+        assertEquals(-4000L, MoneyMath.uahToEur(-200000, 500000))
+    }
+
+    @Test fun divHalfUp_negativeNumeratorRoundsHalfAwayFromZero() {
+        assertEquals(-1L, MoneyMath.divHalfUp(-5, 10))
+        assertEquals(0L, MoneyMath.divHalfUp(-4, 10))
+        assertEquals(-2L, MoneyMath.divHalfUp(-3, 2))
+    }
+
     @Test(expected = IllegalArgumentException::class)
-    fun divHalfUp_rejectsNegativeNumerator() { MoneyMath.divHalfUp(-1, 2) }
+    fun divHalfUp_rejectsNegativeDivisor() { MoneyMath.divHalfUp(1, -1) }
 
     @Test(expected = IllegalArgumentException::class)
     fun divHalfUp_rejectsZeroDivisor() { MoneyMath.divHalfUp(1, 0) }

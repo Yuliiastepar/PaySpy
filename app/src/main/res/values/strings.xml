@@ -83,4 +83,16 @@
     <string name="error_transfer_same_card">Zdrojová a cieľová karta musia byť rôzne.</string>
     <string name="error_transfer_amount_invalid">Zadaj platnú prijatú sumu.</string>
     <string name="error_save_failed">Záznam sa nepodarilo uložiť.</string>
+
+    <string name="cards_add">Pridať kartu</string>
+    <string name="cards_free_money">Voľné peniaze</string>
+    <string name="cards_empty">Pridaj prvú kartu</string>
+    <string name="cards_includes_no_rate">vrátane záznamov bez kurzu</string>
+    <string name="card_editor_title_new">Nová karta</string>
+    <string name="card_editor_title_edit">Upraviť kartu</string>
+    <string name="card_name">Názov</string>
+    <string name="card_bank">Banka</string>
+    <string name="card_initial_balance">Počiatočný zostatok</string>
+    <string name="card_not_found">Karta neexistuje.</string>
+    <string name="error_card_name_required">Zadaj názov karty.</string>
 </resources>

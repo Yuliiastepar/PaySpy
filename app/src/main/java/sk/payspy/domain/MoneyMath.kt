@@ -6,9 +6,8 @@ import java.math.RoundingMode
 data class Snapshots(val eurMinor: Long?, val uahMinor: Long?)
 
 object MoneyMath {
-    /** n >= 0, d > 0. Round half up. Uses BigDecimal internally (no overflow). */
+    /** n of any sign, d > 0. HALF_UP = half away from zero, so f(-x) = -f(x). Uses BigDecimal internally (no overflow). */
     fun divHalfUp(n: Long, d: Long): Long {
-        require(n >= 0) { "n must be >= 0" }
         require(d > 0) { "d must be > 0" }
         return divBig(BigDecimal(n), d)
     }
@@ -27,7 +26,6 @@ object MoneyMath {
         }
 
     private fun divBig(n: BigDecimal, d: Long): Long {
-        require(n.signum() >= 0) { "amount must be >= 0" }
         require(d > 0) { "divisor/rate must be > 0" }
         return n.divide(BigDecimal(d), 0, RoundingMode.HALF_UP).longValueExact()
     }

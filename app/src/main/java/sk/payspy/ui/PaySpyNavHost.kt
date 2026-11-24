@@ -33,6 +33,10 @@ import sk.payspy.PaySpyApp
 import sk.payspy.R
 import sk.payspy.data.repo.TxFilter
 import sk.payspy.domain.TxType
+import sk.payspy.ui.cards.CardEditorScreen
+import sk.payspy.ui.cards.CardEditorViewModel
+import sk.payspy.ui.cards.CardsScreen
+import sk.payspy.ui.cards.CardsViewModel
 import sk.payspy.ui.editor.TransactionEditorScreen
 import sk.payspy.ui.editor.TransactionEditorViewModel
 import sk.payspy.ui.transactions.TransactionListScreen
@@ -47,6 +51,7 @@ private enum class Tab(val route: String, @StringRes val label: Int, @StringRes 
 
 /** Routes (section 7). The editor and filtered list use optional query arguments. */
 private const val TX_ROUTE = "transactions?month={month}&categoryId={categoryId}&cardId={cardId}"
+private const val CARD_EDITOR_ROUTE = "cardEditor?id={id}"
 private const val EDITOR_ROUTE = "editor?id={id}&type={type}"
 
 @Composable
@@ -81,7 +86,7 @@ fun PaySpyNavHost() {
             startDestination = Tab.REPORT.route,
             modifier = Modifier.padding(padding),
         ) {
-            Tab.entries.filter { it != Tab.TRANSACTIONS }.forEach { tab ->
+            Tab.entries.filter { it != Tab.TRANSACTIONS && it != Tab.CARDS }.forEach { tab ->
                 composable(tab.route) { PlaceholderScreen(stringResource(tab.placeholder)) }
             }
             composable(
@@ -111,6 +116,27 @@ fun PaySpyNavHost() {
                     onOpen = { id -> navController.navigate("editor?id=$id") },
                     onAdd = { navController.navigate("editor") },
                 )
+            }
+            composable(Tab.CARDS.route) {
+                val vm: CardsViewModel = viewModel(
+                    factory = viewModelFactory { initializer { CardsViewModel(container.cardRepository) } },
+                )
+                CardsScreen(
+                    vm,
+                    onOpenCard = { id -> navController.navigate("cardEditor?id=$id") },
+                    onAddCard = { navController.navigate("cardEditor") },
+                )
+            }
+            composable(
+                CARD_EDITOR_ROUTE,
+                arguments = listOf(navArgument("id") { type = NavType.LongType; defaultValue = -1L }),
+            ) { entry ->
+                val id = entry.arguments?.getLong("id")?.takeIf { it >= 0 }
+                val vm: CardEditorViewModel = viewModel(
+                    key = "cardEditor-$id",
+                    factory = viewModelFactory { initializer { CardEditorViewModel(container.cardRepository, id) } },
+                )
+                CardEditorScreen(vm, onClose = { navController.popBackStack() })
             }
             composable(
                 EDITOR_ROUTE,

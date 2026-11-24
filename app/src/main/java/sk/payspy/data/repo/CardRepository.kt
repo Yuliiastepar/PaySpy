@@ -62,7 +62,9 @@ class CardRepository(
                     approximate = true // left out: no cached rate
                 } else {
                     approximate = true
-                    total += convertSigned(b.balanceMinor, b.card.currency, latest.uahPerEurX10000)
+                    val rate = latest.uahPerEurX10000
+                    total += if (b.card.currency == Currency.UAH) MoneyMath.uahToEur(b.balanceMinor, rate)
+                    else MoneyMath.eurToUah(b.balanceMinor, rate)
                 }
             }
             FreeMoney(total, base, approximate)
@@ -78,12 +80,5 @@ class CardRepository(
         require(name.isNotBlank()) { "Názov karty nesmie byť prázdny." }
         val c = requireNotNull(cardDao.getById(id)) { "Karta neexistuje." }
         cardDao.update(c.copy(name = name.trim(), bank = bank.trim(), initialBalanceMinor = initialBalanceMinor))
-    }
-
-    /** f(-x) = -f(x): MoneyMath takes non-negative values, so the sign is handled here (5.1). */
-    private fun convertSigned(minor: Long, from: Currency, rate: Long): Long {
-        val abs = Math.abs(minor)
-        val converted = if (from == Currency.UAH) MoneyMath.uahToEur(abs, rate) else MoneyMath.eurToUah(abs, rate)
-        return if (minor < 0) -converted else converted
     }
 }

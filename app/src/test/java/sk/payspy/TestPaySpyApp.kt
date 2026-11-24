@@ -1,5 +1,7 @@
 package sk.payspy
 
+import androidx.work.Configuration
+import androidx.work.testing.WorkManagerTestInitHelper
 import sk.payspy.testutil.FakeRateSource
 import sk.payspy.testutil.TestDb
 
@@ -11,6 +13,15 @@ import sk.payspy.testutil.TestDb
  */
 class TestPaySpyApp : PaySpyApp() {
     val fakeRateSource = FakeRateSource()
+
+    /**
+     * PaySpyApp.onCreate calls schedulePeriodic(); the test WorkManager must exist before that, so no test
+     * enqueues real work (design 1.5).
+     */
+    override fun onCreate() {
+        WorkManagerTestInitHelper.initializeTestWorkManager(this, Configuration.Builder().build())
+        super.onCreate()
+    }
 
     override fun createContainer(): AppContainer =
         AppContainer(this, rateSourceFactory = { fakeRateSource }, databaseFactory = { TestDb.create(it) })

@@ -4,6 +4,10 @@ import android.content.Context
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.work.WorkManager
 import java.time.Clock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import sk.payspy.capture.CaptureService
 import sk.payspy.data.db.PaySpyDatabase
 import sk.payspy.data.prefs.SettingsRepository
 import sk.payspy.data.rates.NbuRateSource
@@ -30,6 +34,9 @@ class AppContainer(
     private val appContext = context.applicationContext
 
     val clock: Clock = Clock.systemDefaultZone()
+
+    /** Owned by the Application, so work started by the listener is not cancelled when the service unbinds (6.4). */
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val database: PaySpyDatabase by lazy { databaseFactory(appContext) }
     val rateSource: RateSource by lazy { rateSourceFactory() }
     val rateResolver: RateResolver by lazy { RateResolver(database.exchangeRateDao(), rateSource) }
@@ -48,4 +55,10 @@ class AppContainer(
     }
     val categoryRepository: CategoryRepository by lazy { CategoryRepository(database) }
     val ruleRepository: RuleRepository by lazy { RuleRepository(database.merchantRuleDao(), database.categoryDao()) }
+    val captureService: CaptureService by lazy {
+        CaptureService(
+            database, clock, rateResolver, rateRepository,
+            database.merchantRuleDao(), database.cardDao(), database.transactionDao(),
+        )
+    }
 }

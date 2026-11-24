@@ -24,7 +24,7 @@ object NotificationParser {
 
     // One alternation, so the leftmost amount in the text wins, in either order.
     private val AMOUNT = Regex(
-        "(?:(?<![\\d.,])(?<pre>$TOKEN)\\s?(?<n1>$NUM)(?![\\d])|(?<![\\d.,])(?<n2>$NUM)(?![\\d])\\s?(?<suf>$TOKEN))",
+        "(?:(?<![\\d.,])(?<pre>$TOKEN)\\s?(?<n1>$NUM)(?![\\d])|(?<![\\d.,])(?<n2>$NUM)(?![\\d])[\\s\\u00A0\\u202F]?(?<suf>$TOKEN))",
         setOf(RegexOption.IGNORE_CASE),
     )
 

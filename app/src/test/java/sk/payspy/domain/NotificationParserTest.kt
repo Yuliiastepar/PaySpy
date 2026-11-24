@@ -44,6 +44,13 @@ class NotificationParserTest {
         assertEquals(parsed(1240, Currency.EUR, "M"), p("M", "12,40 eur"))
     }
 
+    @Test fun `suffix currency after NBSP or narrow NBSP`() {
+        assertEquals(parsed(1240, Currency.EUR, "M"), p("M", "12,40\u00A0€"))
+        assertEquals(parsed(1240, Currency.EUR, "M"), p("M", "12,40\u202F€"))
+        assertEquals(parsed(123456, Currency.EUR, "M"), p("M", "1\u00A0234,56\u00A0€"))
+        assertEquals(parsed(25000, Currency.UAH, "M"), p("M", "250,00\u00A0грн"))
+    }
+
     @Test fun separatorRules() {
         assertEquals(parsed(123456, Currency.EUR, "M"), p("M", "1.234,56 €"))
         assertEquals(parsed(123456, Currency.EUR, "M"), p("M", "1,234.56 €"))

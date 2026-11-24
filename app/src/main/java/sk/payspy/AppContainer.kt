@@ -16,6 +16,7 @@ import sk.payspy.data.rates.RateResolver
 import sk.payspy.data.rates.RateSource
 import sk.payspy.data.repo.CardRepository
 import sk.payspy.data.repo.CategoryRepository
+import sk.payspy.data.repo.ReportRepository
 import sk.payspy.data.repo.RuleRepository
 import sk.payspy.data.repo.TransactionRepository
 
@@ -53,6 +54,7 @@ class AppContainer(
     val cardRepository: CardRepository by lazy {
         CardRepository(database.cardDao(), database.transactionDao(), database.exchangeRateDao(), settingsRepository)
     }
+    val reportRepository: ReportRepository by lazy { ReportRepository(database.transactionDao(), settingsRepository, clock) }
     val categoryRepository: CategoryRepository by lazy { CategoryRepository(database) }
     val ruleRepository: RuleRepository by lazy { RuleRepository(database.merchantRuleDao(), database.categoryDao()) }
     val captureService: CaptureService by lazy {

@@ -118,6 +118,15 @@ interface TransactionDao {
     )
     suspend fun excludedCount(base: Currency, fromMs: Long, toMs: Long): Int
 
+    /** 6.8 approximate: counted INCOME/EXPENSE rows (base snapshot set) whose original currency differs from base. */
+    @Query(
+        """SELECT COUNT(*) FROM transactions
+           WHERE type IN ('INCOME', 'EXPENSE') AND occurred_at >= :fromMs AND occurred_at < :toMs
+           AND currency <> :base
+           AND (CASE :base WHEN 'EUR' THEN amount_eur_minor ELSE amount_uah_minor END) IS NOT NULL"""
+    )
+    fun observeConvertedCount(base: Currency, fromMs: Long, toMs: Long): Flow<Int>
+
     /** 6.8 category sums for EXPENSE rows; unset snapshots and non-positive sums are left out. */
     @Query(
         """SELECT t.category_id AS categoryId, c.name AS name,

@@ -20,6 +20,7 @@ import sk.payspy.data.rates.RateRepository
 import sk.payspy.data.rates.RateResolver
 import sk.payspy.data.repo.CardRepository
 import sk.payspy.data.repo.CategoryRepository
+import sk.payspy.data.repo.ReportRepository
 import sk.payspy.data.repo.RuleRepository
 import sk.payspy.data.repo.TransactionRepository
 import sk.payspy.domain.Currency
@@ -39,6 +40,7 @@ class RepoFixture {
     val cards: CardRepository
     val categories: CategoryRepository
     val rules: RuleRepository
+    val report: ReportRepository
 
     init {
         WorkManagerTestInitHelper.initializeTestWorkManager(ctx, Configuration.Builder().build())
@@ -55,6 +57,7 @@ class RepoFixture {
         cards = CardRepository(db.cardDao(), db.transactionDao(), db.exchangeRateDao(), settings)
         categories = CategoryRepository(db)
         rules = RuleRepository(db.merchantRuleDao(), db.categoryDao())
+        report = ReportRepository(db.transactionDao(), settings, clock)
     }
 
     fun ms(date: LocalDate, hour: Int = 12) = date.atTime(hour, 0).atZone(zone).toInstant().toEpochMilli()

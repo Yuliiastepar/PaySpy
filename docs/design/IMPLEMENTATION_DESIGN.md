@@ -720,7 +720,9 @@ Month range: `[month.atDay(1) 00:00, month.plusMonths(1).atDay(1) 00:00)` in `cl
 - Income = `COALESCE(SUM(col),0)` over `type = 'INCOME'`; Expenses = the same over `type = 'EXPENSE'`. TRANSFER, UNRECOGNIZED and ADJUSTMENT are never counted (F6-01, D17); this holds for income, expenses, balance, category slices, the average and `excludedWithoutRate`. `excludedWithoutRate` = count of INCOME/EXPENSE rows in the month with `col IS NULL`. If it is > 0, the screen shows "N záznamov bez kurzu nie je započítaných". `approximate` = at least one counted INCOME/EXPENSE row in the month has `currency ≠ base`; then income, expenses, balance and the category amounts that include such a row are shown with "~" (D15).
 - Balance = Income − Expenses. `sign` = POSITIVE (> 0), NEGATIVE (< 0), ZERO. UI: POSITIVE → green `#2E7D32` with "+"; NEGATIVE → red `#C62828` with "−"; ZERO → `MaterialTheme.colorScheme.onSurface`, no sign (F6-01…F6-03).
 - Category slices: `SUM(col)` per `category_id` for EXPENSE rows; only sums > 0; sorted by amount desc, then name asc. `percent = divHalfUp(amount × 100, expenses)` (120,00/186,00 → 65, F6-10). Largest = first slice; if there is none, show "—".
+  *Known gap (MVP, step 11):* `CategorySlice` has no per-slice approximate flag, so when `approximate` is true the screen marks every category amount with "~", including sums made only of base-currency rows.
 - Average daily expense = `divHalfUp(expenses, days)`, where `days = daysForAverage(month, today)`: a past month → its length; the current month → `today.dayOfMonth` (inclusive); a future month → 0. If `days == 0` → 0. Never NaN, never division by zero (F6-04, F6-09).
+  The average is derived from expenses, so it is shown with "~" whenever `approximate` is true (D15).
 - Tapping a slice or a category row navigates to Transactions with `TxFilter(month, categoryId)` (S4.3).
 
 ### 6.9 Balance correction  *(design 1.4, D17–D19, F10)*

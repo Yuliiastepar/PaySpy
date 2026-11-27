@@ -7,7 +7,6 @@
     <string name="nav_cards">Karty</string>
     <string name="nav_settings">Nastavenia</string>
 
-    <string name="placeholder_report">Prehľad – čoskoro</string>
     <string name="placeholder_transactions">Transakcie – čoskoro</string>
     <string name="placeholder_cards">Karty – čoskoro</string>
     <string name="placeholder_settings">Nastavenia – čoskoro</string>
@@ -26,6 +25,19 @@
         <item>november</item>
         <item>december</item>
     </string-array>
+
+    <string name="report_income">Príjmy</string>
+    <string name="report_expenses">Výdavky</string>
+    <string name="report_balance">Bilancia</string>
+    <string name="report_avg_daily">Priemerný denný výdavok</string>
+    <string name="report_largest">Najväčšia kategória: %1$s (%2$d %%)</string>
+    <string name="report_largest_none">Najväčšia kategória: —</string>
+    <plurals name="report_excluded_no_rate">
+        <item quantity="one">%d záznam bez kurzu nie je započítaný</item>
+        <item quantity="few">%d záznamy bez kurzu nie sú započítané</item>
+        <item quantity="many">%d záznamu bez kurzu nie je započítaných</item>
+        <item quantity="other">%d záznamov bez kurzu nie je započítaných</item>
+    </plurals>
 
     <string name="common_all">Všetky</string>
     <string name="common_save">Uložiť</string>

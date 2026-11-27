@@ -39,13 +39,15 @@ import sk.payspy.ui.cards.CardsScreen
 import sk.payspy.ui.cards.CardsViewModel
 import sk.payspy.ui.editor.TransactionEditorScreen
 import sk.payspy.ui.editor.TransactionEditorViewModel
+import sk.payspy.ui.report.ReportScreen
+import sk.payspy.ui.report.ReportViewModel
 import sk.payspy.ui.transactions.TransactionListScreen
 import sk.payspy.ui.transactions.TransactionListViewModel
 
-private enum class Tab(val route: String, @StringRes val label: Int, @StringRes val placeholder: Int) {
-    REPORT("report", R.string.nav_report, R.string.placeholder_report),
-    TRANSACTIONS("transactions", R.string.nav_transactions, R.string.placeholder_transactions),
-    CARDS("cards", R.string.nav_cards, R.string.placeholder_cards),
+private enum class Tab(val route: String, @StringRes val label: Int, @StringRes val placeholder: Int? = null) {
+    REPORT("report", R.string.nav_report),
+    TRANSACTIONS("transactions", R.string.nav_transactions),
+    CARDS("cards", R.string.nav_cards),
     SETTINGS("settings", R.string.nav_settings, R.string.placeholder_settings),
 }
 
@@ -86,8 +88,19 @@ fun PaySpyNavHost() {
             startDestination = Tab.REPORT.route,
             modifier = Modifier.padding(padding),
         ) {
-            Tab.entries.filter { it != Tab.TRANSACTIONS && it != Tab.CARDS }.forEach { tab ->
-                composable(tab.route) { PlaceholderScreen(stringResource(tab.placeholder)) }
+            Tab.entries.filter { it.placeholder != null }.forEach { tab ->
+                composable(tab.route) { PlaceholderScreen(stringResource(tab.placeholder!!)) }
+            }
+            composable(Tab.REPORT.route) {
+                val vm: ReportViewModel = viewModel(
+                    factory = viewModelFactory { initializer { ReportViewModel(container.reportRepository, container.clock) } },
+                )
+                ReportScreen(
+                    vm,
+                    onOpenCategory = { month, categoryId ->
+                        navController.navigate("transactions?month=$month&categoryId=$categoryId")
+                    },
+                )
             }
             composable(
                 TX_ROUTE,

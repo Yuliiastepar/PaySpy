@@ -84,7 +84,8 @@ class CardsViewModelTest {
         val vm = cardsVm()
         assertTrue(vm.uiState.first { it.loaded }.cards.isEmpty())
         f.card("Tatra", Currency.EUR, 10_005)
-        val s = vm.uiState.first { it.cards.size == 1 }
+        // cards and free money come from two flows: wait until both reflect the new card
+        val s = vm.uiState.first { it.cards.size == 1 && it.freeMoney.totalMinor == 10_005L }
         assertEquals(FreeMoneyUi(10_005, Currency.EUR, false), s.freeMoney)
         assertFalse(s.cards[0].approximate)
     }

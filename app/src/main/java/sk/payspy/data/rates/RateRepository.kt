@@ -10,6 +10,9 @@ import androidx.work.WorkManager
 import android.util.Log
 import java.time.Clock
 import java.time.Instant
+import java.time.LocalDate
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import java.util.concurrent.TimeUnit
 import sk.payspy.data.db.dao.ExchangeRateDao
 import sk.payspy.data.db.dao.TransactionDao
@@ -26,6 +29,9 @@ class RateRepository(
 ) {
     suspend fun latestCached(): RateLookup.Found? =
         dao.latest()?.let { RateLookup.Found(it.rateDate, it.uahPerEurX10000, false) }
+
+    /** Date of the latest cached rate, or null (Settings, "Stiahnuť kurzy"). */
+    fun observeLatestDate(): Flow<LocalDate?> = dao.observeLatest().map { it?.rateDate }
 
     /**
      * Design 5.2/6.2. Fetches today's and tomorrow's rate (FULL, Fallback.NEVER; their absence is not a failure),
@@ -102,6 +108,12 @@ class RateRepository(
         workManager.enqueueUniqueWork(SYNC_NOW, ExistingWorkPolicy.KEEP, request)
     }
 
+    /** State and attempt count of the unique "rate-sync-now" work (null when none), for Settings feedback. */
+    fun observeSyncNowState(): Flow<SyncNowStatus?> =
+        workManager.getWorkInfosForUniqueWorkFlow(SYNC_NOW).map { infos ->
+            infos.firstOrNull()?.let { SyncNowStatus(it.state, it.runAttemptCount) }
+        }
+
     fun schedulePeriodic() {
         val request = PeriodicWorkRequestBuilder<RateSyncWorker>(24, TimeUnit.HOURS)
             .setConstraints(connected()).build()
@@ -117,3 +129,6 @@ class RateRepository(
         const val SYNC_DAILY = "rate-sync-daily"
     }
 }
+
+/** [runAttemptCount] > 0 on an ENQUEUED work means an earlier run returned retry and a new run is scheduled. */
+data class SyncNowStatus(val state: androidx.work.WorkInfo.State, val runAttemptCount: Int)

@@ -9,7 +9,6 @@
 
     <string name="placeholder_transactions">Transakcie – čoskoro</string>
     <string name="placeholder_cards">Karty – čoskoro</string>
-    <string name="placeholder_settings">Nastavenia – čoskoro</string>
 
     <string-array name="months_nominative">
         <item>január</item>
@@ -107,4 +106,44 @@
     <string name="card_initial_balance">Počiatočný zostatok</string>
     <string name="card_not_found">Karta neexistuje.</string>
     <string name="error_card_name_required">Zadaj názov karty.</string>
+
+    <string name="settings_access_title">Prístup k notifikáciám</string>
+    <string name="settings_access_on">Povolený ✓</string>
+    <string name="settings_access_off">Nepovolený</string>
+    <string name="settings_access_guide">PaySpy číta platobné notifikácie z Google Peňaženky. Otvor nastavenia, nájdi PaySpy v zozname a zapni prístup k notifikáciám.</string>
+    <string name="settings_access_restricted">Android 13 a novší: pri aplikácii nainštalovanej mimo Google Play najprv otvor Informácie o aplikácii › ⋮ › „Povoliť obmedzené nastavenia“, inak sa prístup nedá zapnúť.</string>
+    <string name="settings_open_settings">Otvoriť nastavenia</string>
+    <string name="settings_battery_title">Batéria</string>
+    <string name="settings_battery_on">Bez obmedzenia batérie ✓</string>
+    <string name="settings_battery_off">Batéria môže aplikáciu obmedzovať</string>
+    <string name="settings_battery_hint">Vypni optimalizáciu batérie pre PaySpy, aby systém nezastavil zachytávanie platieb.</string>
+    <string name="settings_base_title">Základná mena</string>
+    <string name="settings_rates_title">Kurzy NBU</string>
+    <string name="settings_rates_latest">Posledný kurz: %1$s</string>
+    <string name="settings_rates_none">Zatiaľ žiadny kurz</string>
+    <string name="settings_rates_download">Stiahnuť kurzy</string>
+    <string name="settings_rates_waiting">Čaká na pripojenie…</string>
+    <string name="settings_rates_running">Sťahujem…</string>
+    <string name="settings_rates_retrying">Kurzy sa nepodarilo stiahnuť, skúsim znova.</string>
+    <string name="settings_rates_done">Kurzy sú aktuálne.</string>
+    <string name="settings_rates_failed">Kurzy sa nepodarilo stiahnuť. Skús to neskôr.</string>
+    <string name="settings_categories">Kategórie</string>
+    <string name="settings_rules">Pravidlá</string>
+
+    <string name="categories_title">Kategórie</string>
+    <string name="categories_expenses">Výdavky</string>
+    <string name="categories_income">Príjmy</string>
+    <string name="categories_add">Nová kategória</string>
+    <string name="categories_rename">Upraviť</string>
+    <string name="categories_name">Názov</string>
+    <string name="categories_default">predvolená</string>
+    <string name="categories_delete_title">Vymazať kategóriu „%1$s“?</string>
+    <string name="categories_delete_text">Transakcie z tejto kategórie sa presunú do predvolenej kategórie a jej pravidlá sa vymažú.</string>
+
+    <string name="rules_title">Pravidlá</string>
+    <string name="rules_add">Nové pravidlo</string>
+    <string name="rules_edit">Upraviť pravidlo</string>
+    <string name="rules_empty">Zatiaľ žiadne pravidlá</string>
+    <string name="rules_pattern">Obchodník obsahuje</string>
+    <string name="rules_pick_category">Vyber kategóriu</string>
 </resources>

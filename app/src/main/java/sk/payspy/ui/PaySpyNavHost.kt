@@ -41,6 +41,12 @@ import sk.payspy.ui.editor.TransactionEditorScreen
 import sk.payspy.ui.editor.TransactionEditorViewModel
 import sk.payspy.ui.report.ReportScreen
 import sk.payspy.ui.report.ReportViewModel
+import sk.payspy.ui.settings.CategoriesScreen
+import sk.payspy.ui.settings.CategoriesViewModel
+import sk.payspy.ui.settings.RulesScreen
+import sk.payspy.ui.settings.RulesViewModel
+import sk.payspy.ui.settings.SettingsScreen
+import sk.payspy.ui.settings.SettingsViewModel
 import sk.payspy.ui.transactions.TransactionListScreen
 import sk.payspy.ui.transactions.TransactionListViewModel
 
@@ -48,7 +54,7 @@ private enum class Tab(val route: String, @StringRes val label: Int, @StringRes 
     REPORT("report", R.string.nav_report),
     TRANSACTIONS("transactions", R.string.nav_transactions),
     CARDS("cards", R.string.nav_cards),
-    SETTINGS("settings", R.string.nav_settings, R.string.placeholder_settings),
+    SETTINGS("settings", R.string.nav_settings),
 }
 
 /** Routes (section 7). The editor and filtered list use optional query arguments. */
@@ -90,6 +96,32 @@ fun PaySpyNavHost() {
         ) {
             Tab.entries.filter { it.placeholder != null }.forEach { tab ->
                 composable(tab.route) { PlaceholderScreen(stringResource(tab.placeholder!!)) }
+            }
+            composable(Tab.SETTINGS.route) {
+                val vm: SettingsViewModel = viewModel(
+                    factory = viewModelFactory {
+                        initializer { SettingsViewModel(container.settingsRepository, container.rateRepository) }
+                    },
+                )
+                SettingsScreen(
+                    vm,
+                    onOpenCategories = { navController.navigate("categories") },
+                    onOpenRules = { navController.navigate("rules") },
+                )
+            }
+            composable("categories") {
+                val vm: CategoriesViewModel = viewModel(
+                    factory = viewModelFactory { initializer { CategoriesViewModel(container.categoryRepository) } },
+                )
+                CategoriesScreen(vm, onClose = { navController.popBackStack() })
+            }
+            composable("rules") {
+                val vm: RulesViewModel = viewModel(
+                    factory = viewModelFactory {
+                        initializer { RulesViewModel(container.ruleRepository, container.categoryRepository) }
+                    },
+                )
+                RulesScreen(vm, onClose = { navController.popBackStack() })
             }
             composable(Tab.REPORT.route) {
                 val vm: ReportViewModel = viewModel(

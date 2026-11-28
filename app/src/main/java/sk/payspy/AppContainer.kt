@@ -52,7 +52,7 @@ class AppContainer(
         TransactionRepository(database, rateResolver, rateRepository, settingsRepository, clock)
     }
     val cardRepository: CardRepository by lazy {
-        CardRepository(database.cardDao(), database.transactionDao(), database.exchangeRateDao(), settingsRepository)
+        CardRepository(database.cardDao(), database.transactionDao(), database.exchangeRateDao(), settingsRepository, database, clock)
     }
     val reportRepository: ReportRepository by lazy { ReportRepository(database.transactionDao(), settingsRepository, clock) }
     val categoryRepository: CategoryRepository by lazy { CategoryRepository(database) }

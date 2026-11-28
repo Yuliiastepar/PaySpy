@@ -83,6 +83,7 @@ fun TransactionEditorScreen(viewModel: TransactionEditorViewModel, onClose: () -
             when {
                 state.loading -> Text(stringResource(R.string.editor_loading), Modifier.padding(16.dp))
                 state.notFound -> Text(stringResource(R.string.editor_not_found), Modifier.padding(16.dp))
+                state.mode == EditorMode.ADJUSTMENT -> AdjustmentBody(state) { confirmDelete = true }
                 else -> FormBody(state, viewModel) { confirmDelete = true }
             }
         }
@@ -101,6 +102,20 @@ fun TransactionEditorScreen(viewModel: TransactionEditorViewModel, onClose: () -
                 TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
+    }
+}
+
+/** ADJUSTMENT rows open read-only with only Vymazať (section 7, D17). */
+@Composable
+private fun AdjustmentBody(state: EditorUiState, onDelete: () -> Unit) {
+    val a = state.adjustment ?: return
+    val whenText = Instant.ofEpochMilli(a.occurredAt).atZone(java.time.ZoneId.systemDefault()).format(DATE_TIME_FORMAT)
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.badge_adjustment), style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.editor_card) + ": " + (a.cardName ?: "?"))
+        Text(stringResource(R.string.editor_amount) + ": " + MoneyFormatter.format(a.amountMinor, a.currency, signed = true))
+        Text(stringResource(R.string.editor_date) + ": " + whenText)
+        OutlinedButton(onClick = onDelete) { Text(stringResource(R.string.common_delete)) }
     }
 }
 

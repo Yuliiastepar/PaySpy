@@ -16,4 +16,15 @@ object AmountInput {
             null
         }
     }
+
+    /**
+     * Design 1.4 (6.9): like [parse], but an optional leading "-" or "−" (U+2212) is allowed, so a real
+     * balance may be negative. "-50,00" -> -5000; "-0,00" -> 0; "--5", "5-", "-" -> null.
+     */
+    fun parseSigned(input: String): Long? {
+        val t = input.trim()
+        val negative = t.startsWith("-") || t.startsWith("\u2212")
+        val magnitude = parse(if (negative) t.substring(1) else t) ?: return null
+        return if (negative) -magnitude else magnitude
+    }
 }

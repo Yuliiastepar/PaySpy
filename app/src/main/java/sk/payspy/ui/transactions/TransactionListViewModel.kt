@@ -27,7 +27,7 @@ import sk.payspy.domain.Currency
 import sk.payspy.domain.MoneyFormatter
 import sk.payspy.domain.TxType
 
-enum class TxBadge { UNRECOGNIZED, NO_RATE, PICK_CARD }
+enum class TxBadge { UNRECOGNIZED, NO_RATE, PICK_CARD, ADJUSTMENT }
 
 /** One list row, already formatted (section 7, 4.5 display flags). */
 data class TxRowUi(
@@ -92,6 +92,12 @@ object TxRowMapper {
                 val received = t.transferAmountMinor
                 val targetCur = if (t.currency == Currency.EUR) Currency.UAH else Currency.EUR
                 if (received != null && received != t.amountMinor) originalText = MoneyFormatter.format(received, targetCur)
+            }
+            TxType.ADJUSTMENT -> {
+                // D17: signed amount in the card's currency, no "~", no base amount.
+                primary = null
+                amountText = MoneyFormatter.format(t.amountMinor!!, t.currency!!, signed = true)
+                badges += TxBadge.ADJUSTMENT
             }
             TxType.UNRECOGNIZED -> {
                 primary = t.rawTitle

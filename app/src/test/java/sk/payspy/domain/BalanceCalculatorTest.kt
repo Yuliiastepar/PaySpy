@@ -13,4 +13,12 @@ class BalanceCalculatorTest {
     @Test fun `balance may be negative`() {
         assertEquals(-500L, BalanceCalculator.balance(0, CardFlows(0, 500, 0, 0, 0, 0)))
     }
+
+    @Test fun `adjustment is added with its sign`() {
+        val base = CardFlows(5000, 1240, 2000, 300, 0, 0)
+        val plain = BalanceCalculator.balance(10_000, base)
+        assertEquals(plain - 1000, BalanceCalculator.balance(10_000, base.copy(adjustmentMinor = -1000)))
+        assertEquals(plain + 1235, BalanceCalculator.balance(10_000, base.copy(adjustmentMinor = 1235)))
+        assertEquals(plain, BalanceCalculator.balance(10_000, base.copy(provisionalRows = 3)))
+    }
 }

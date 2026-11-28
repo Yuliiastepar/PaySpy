@@ -382,4 +382,36 @@ class TransactionRepositoryTest {
         f.tx.delete(id)
         assertNull(f.db.transactionDao().getById(id))
     }
+
+    private val nov23 by lazy { java.time.LocalDate.of(2026, 11, 23).atTime(10, 0).atZone(f.zone).toInstant() }
+
+    @Test fun `F10-02 the adjustment is listed with no filter and the card filter but not with a category filter`() = runBlocking {
+        f.clock.set(nov23)
+        val tatra = f.card("Tatra", Currency.EUR, 10_000)
+        f.card("monobank", Currency.UAH, 100_000)
+        val r = f.cards.correctBalance(tatra, 9_000) as CorrectionResult.Saved
+        val nov = YearMonth.of(2026, 11)
+        assertEquals(listOf(r.id), f.tx.observe(TxFilter(nov)).first().map { it.tx.id })
+        val listed = f.tx.observe(TxFilter(nov, cardId = tatra)).first().single()
+        assertEquals("Tatra", listed.cardName)
+        assertTrue(f.tx.observe(TxFilter(nov, categoryId = f.cat("Nezaradené"))).first().isEmpty())
+        assertTrue(f.tx.observe(TxFilter(nov, cardId = f.card("other", Currency.EUR))).first().isEmpty())
+    }
+
+    @Test fun `F10-11 update and addManual reject ADJUSTMENT and the row is unchanged`() = runBlocking {
+        f.clock.set(nov23)
+        val tatra = f.card("Tatra", Currency.EUR, 10_000)
+        val r = f.cards.correctBalance(tatra, 9_000) as CorrectionResult.Saved
+        val before = row(r.id)
+        val asAdjustment = TxInput(TxType.ADJUSTMENT, nov23.atZone(f.zone).toLocalDate(), 500, Currency.EUR, tatra, categoryId = null, merchant = null, note = null)
+        try { f.tx.addManual(asAdjustment); fail() } catch (e: IllegalArgumentException) { }
+        try { f.tx.update(r.id, asAdjustment); fail() } catch (e: IllegalArgumentException) { }
+        try {
+            f.tx.update(r.id, expense(f.d, 500, Currency.EUR, card = tatra)); fail()
+        } catch (e: IllegalArgumentException) { }
+        assertEquals(before, row(r.id))
+        assertEquals(1, f.db.transactionDao().count())
+        f.tx.delete(r.id)
+        assertEquals(0, f.db.transactionDao().count())
+    }
 }

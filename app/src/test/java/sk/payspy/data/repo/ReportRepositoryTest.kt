@@ -166,4 +166,19 @@ class ReportRepositoryTest {
         assertTrue(r.approximate)
         assertEquals(0, r.excludedWithoutRate)
     }
+
+    @Test fun `F10-02 an adjustment never enters the November report`() = runBlocking {
+        f.clock.set(java.time.LocalDate.of(2026, 11, 23).atTime(10, 0).atZone(f.zone).toInstant())
+        val tatra = f.card("Tatra", Currency.EUR, 10_000)
+        f.cards.correctBalance(tatra, 9_000)
+        val r = rep(YearMonth.of(2026, 11))
+        assertEquals(0L, r.incomeMinor)
+        assertEquals(0L, r.expenseMinor)
+        assertEquals(0L, r.balanceMinor)
+        assertEquals(BalanceSign.ZERO, r.sign)
+        assertTrue(r.slices.isEmpty())
+        assertEquals(0L, r.avgDailyExpenseMinor)
+        assertEquals(0, r.excludedWithoutRate)
+        assertFalse(r.approximate)
+    }
 }

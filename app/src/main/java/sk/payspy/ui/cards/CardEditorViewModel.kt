@@ -59,7 +59,7 @@ class CardEditorViewModel(private val cards: CardRepository, private val id: Lon
         val errors = mutableSetOf<CardEditorError>()
         if (s.name.isBlank()) errors += CardEditorError.NAME_REQUIRED
         // Empty means 0; the initial balance may be negative (4.2).
-        val initial = if (s.initialBalanceText.isBlank()) 0L else parseBalance(s.initialBalanceText)
+        val initial = if (s.initialBalanceText.isBlank()) 0L else AmountInput.parseSigned(s.initialBalanceText)
         if (initial == null) errors += CardEditorError.BALANCE_INVALID
         if (errors.isNotEmpty()) {
             _uiState.update { it.copy(errors = errors) }
@@ -75,14 +75,6 @@ class CardEditorViewModel(private val cards: CardRepository, private val id: Lon
                 _uiState.update { it.copy(errors = setOf(CardEditorError.SAVE_FAILED), saving = false) }
             }
         }
-    }
-
-    /** [AmountInput.parse] rejects negatives, so an optional leading minus is handled here. */
-    private fun parseBalance(text: String): Long? {
-        val t = text.trim()
-        val negative = t.startsWith("-") || t.startsWith("−")
-        val magnitude = AmountInput.parse(if (negative) t.substring(1) else t) ?: return null
-        return if (negative) -magnitude else magnitude
     }
 
     /** Editable plain text such as "-12,40" (no currency symbol, no grouping). */

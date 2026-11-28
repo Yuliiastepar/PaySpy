@@ -54,7 +54,7 @@ class RepoFixture {
             resolver, db.exchangeRateDao(), db.transactionDao(), clock, WorkManager.getInstance(ctx),
         )
         tx = TransactionRepository(db, resolver, rateRepository, settings, clock)
-        cards = CardRepository(db.cardDao(), db.transactionDao(), db.exchangeRateDao(), settings)
+        cards = CardRepository(db.cardDao(), db.transactionDao(), db.exchangeRateDao(), settings, db, clock)
         categories = CategoryRepository(db)
         rules = RuleRepository(db.merchantRuleDao(), db.categoryDao())
         report = ReportRepository(db.transactionDao(), settings, clock)

@@ -16,6 +16,9 @@ data class CardFlowRow(
     val transferInMinor: Long,
     val rowsWithoutRate: Int,
     val convertedRows: Int,
+    val adjustmentMinor: Long,
+    val provisionalRows: Int,
+    val lastAdjustmentAt: Long?,
 )
 
 /** Transaction row plus the names the list and editor show (5.3). */
@@ -170,7 +173,11 @@ interface TransactionDao {
              COALESCE(SUM(CASE WHEN t.type IN ('INCOME', 'EXPENSE') AND t.card_id = c.id
                AND (CASE c.currency WHEN 'EUR' THEN t.amount_eur_minor ELSE t.amount_uah_minor END) IS NOT NULL
                AND t.currency <> c.currency
-               THEN 1 ELSE 0 END), 0) AS convertedRows
+               THEN 1 ELSE 0 END), 0) AS convertedRows,
+             COALESCE(SUM(CASE WHEN t.type = 'ADJUSTMENT' AND t.card_id = c.id THEN t.amount_minor END), 0) AS adjustmentMinor,
+             COALESCE(SUM(CASE WHEN t.type IN ('INCOME', 'EXPENSE') AND t.card_id = c.id
+               AND t.rate_provisional = 1 THEN 1 ELSE 0 END), 0) AS provisionalRows,
+             MAX(CASE WHEN t.type = 'ADJUSTMENT' AND t.card_id = c.id THEN t.occurred_at END) AS lastAdjustmentAt
            FROM card c LEFT JOIN transactions t ON (t.card_id = c.id OR t.transfer_card_id = c.id)
            WHERE c.id = :cardId"""
     )
@@ -190,7 +197,11 @@ interface TransactionDao {
              COALESCE(SUM(CASE WHEN t.type IN ('INCOME', 'EXPENSE') AND t.card_id = c.id
                AND (CASE c.currency WHEN 'EUR' THEN t.amount_eur_minor ELSE t.amount_uah_minor END) IS NOT NULL
                AND t.currency <> c.currency
-               THEN 1 ELSE 0 END), 0) AS convertedRows
+               THEN 1 ELSE 0 END), 0) AS convertedRows,
+             COALESCE(SUM(CASE WHEN t.type = 'ADJUSTMENT' AND t.card_id = c.id THEN t.amount_minor END), 0) AS adjustmentMinor,
+             COALESCE(SUM(CASE WHEN t.type IN ('INCOME', 'EXPENSE') AND t.card_id = c.id
+               AND t.rate_provisional = 1 THEN 1 ELSE 0 END), 0) AS provisionalRows,
+             MAX(CASE WHEN t.type = 'ADJUSTMENT' AND t.card_id = c.id THEN t.occurred_at END) AS lastAdjustmentAt
            FROM card c LEFT JOIN transactions t ON (t.card_id = c.id OR t.transfer_card_id = c.id)
            WHERE c.id = :cardId"""
     )

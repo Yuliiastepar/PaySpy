@@ -332,4 +332,19 @@ class RateSyncTest {
         repo.enqueueSyncNow()
         repo.schedulePeriodic()
     }
+
+    @Test fun `F10-11 sync ignores an ADJUSTMENT row and does not count it as unresolved`() = runBlocking {
+        val card = TestDb.addCard(db, "Tatra", Currency.EUR, 10_000)
+        val adj = TransactionEntity(
+            type = TxType.ADJUSTMENT, source = TxSource.MANUAL, occurredAt = clock.millis(), createdAt = clock.millis(),
+            cardId = card, amountMinor = -1000, currency = Currency.EUR,
+        )
+        val id = db.transactionDao().insert(adj)
+        source.online = false
+        assertTrue(repo.syncPending().isSuccess)
+        source.online = true
+        source.rates[today] = 500000
+        assertTrue(repo.syncPending().isSuccess)
+        assertEquals(adj.copy(id = id), db.transactionDao().getById(id))
+    }
 }

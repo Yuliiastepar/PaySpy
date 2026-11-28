@@ -106,6 +106,7 @@ private fun FilterDropdown(label: String, options: List<Pair<Long, String>>, sel
 private fun TxRow(row: TxRowUi, onClick: () -> Unit) {
     val title = when (row.type) {
         TxType.TRANSFER -> stringResource(R.string.tx_transfer_title, row.cardName ?: "?", row.transferCardName ?: "?")
+        TxType.ADJUSTMENT -> stringResource(R.string.tx_adjustment_title, row.cardName ?: "?")
         TxType.UNRECOGNIZED -> row.primary ?: stringResource(R.string.tx_unrecognized_title)
         else -> row.primary ?: ""
     }
@@ -139,4 +140,5 @@ private fun TxBadge.label(): Int = when (this) {
     TxBadge.UNRECOGNIZED -> R.string.badge_unrecognized
     TxBadge.NO_RATE -> R.string.badge_no_rate
     TxBadge.PICK_CARD -> R.string.badge_pick_card
+    TxBadge.ADJUSTMENT -> R.string.badge_adjustment
 }

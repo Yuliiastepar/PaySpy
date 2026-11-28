@@ -51,6 +51,8 @@
     <string name="badge_unrecognized">Nerozpoznané</string>
     <string name="badge_no_rate">bez kurzu</string>
     <string name="badge_pick_card">vyber kartu</string>
+    <string name="badge_adjustment">Korekcia zostatku</string>
+    <string name="tx_adjustment_title">Korekcia zostatku: %1$s</string>
 
     <string name="tx_filter_category">Kategória</string>
     <string name="tx_filter_card">Karta</string>
@@ -99,6 +101,16 @@
     <string name="cards_free_money">Voľné peniaze</string>
     <string name="cards_empty">Pridaj prvú kartu</string>
     <string name="cards_includes_no_rate">vrátane záznamov bez kurzu</string>
+    <string name="cards_last_correction">Posledná korekcia: %1$s</string>
+    <string name="cards_correct">Opraviť zostatok</string>
+    <string name="correction_title">Oprava zostatku</string>
+    <string name="correction_calculated">Vypočítaný zostatok</string>
+    <string name="correction_real_label">Skutočný zostatok z banky</string>
+    <string name="correction_difference">Rozdiel: %1$s</string>
+    <string name="correction_invalid">Zadaj platnú sumu.</string>
+    <string name="correction_saved">Zostatok opravený o %1$s</string>
+    <string name="correction_no_difference">Zostatok sedí</string>
+    <string name="correction_rates_pending">Najprv treba doplniť kurzy (%1$d záznamov bez kurzu / %2$d s dočasným kurzom)</string>
     <string name="card_editor_title_new">Nová karta</string>
     <string name="card_editor_title_edit">Upraviť kartu</string>
     <string name="card_name">Názov</string>

@@ -73,6 +73,7 @@ class TransactionRepository(
     /** Also completes UNRECOGNIZED rows (F1-07). Keeps id, source, received_at, created_at, raw_title, raw_text. */
     suspend fun update(id: Long, input: TxInput) {
         val stored = requireNotNull(txDao.getById(id)) { "Záznam neexistuje." }
+        require(stored.type != TxType.ADJUSTMENT) { "Korekciu zostatku nemožno upraviť, iba vymazať." }
         val v = validate(input, stored.source, stored)
         val keepTime = localDate(stored.occurredAt) == input.date
         val occurredAt = if (keepTime) stored.occurredAt else noonOf(input.date)
@@ -103,7 +104,8 @@ class TransactionRepository(
 
     private suspend fun validate(input: TxInput, source: TxSource, stored: TransactionEntity?): Validated {
         require(input.type == TxType.EXPENSE || input.type == TxType.INCOME || input.type == TxType.TRANSFER) {
-            "Tento typ záznamu sa tu nedá uložiť."
+            if (input.type == TxType.ADJUSTMENT) "Korekciu zostatku nemožno vytvoriť ručne."
+            else "Tento typ záznamu sa tu nedá uložiť."
         }
         if (stored != null) {
             require(stored.type != TxType.UNRECOGNIZED || input.type != TxType.TRANSFER) {

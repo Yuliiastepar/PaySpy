@@ -6,6 +6,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import androidx.room.withTransaction
+import java.time.Clock
+import sk.payspy.data.db.PaySpyDatabase
 import sk.payspy.data.db.dao.CardDao
 import sk.payspy.data.db.dao.CardFlowRow
 import sk.payspy.data.db.dao.ExchangeRateDao
@@ -16,6 +19,9 @@ import sk.payspy.domain.BalanceCalculator
 import sk.payspy.domain.CardFlows
 import sk.payspy.domain.Currency
 import sk.payspy.domain.MoneyMath
+import sk.payspy.domain.TxSource
+import sk.payspy.domain.TxType
+import sk.payspy.data.db.entity.TransactionEntity
 
 /** Balance is always in the card's own currency (D16). */
 data class CardBalance(
@@ -23,12 +29,23 @@ data class CardBalance(
     val balanceMinor: Long,
     val rowsWithoutRate: Int,
     val convertedRows: Int,
+    val provisionalRows: Int = 0,
+    /** Design 1.4: MAX(occurred_at) of the card's ADJUSTMENT rows; null = never corrected (D17). */
+    val lastCorrectionAt: Long? = null,
 )
+
+/** Design 1.4, 6.9. */
+sealed interface CorrectionResult {
+    data class Saved(val id: Long, val adjustmentMinor: Long, val currency: Currency) : CorrectionResult
+    data object NoDifference : CorrectionResult
+    data class RatesPending(val rowsWithoutRate: Int, val provisionalRows: Int) : CorrectionResult
+}
 
 data class FreeMoney(val totalMinor: Long, val base: Currency, val approximate: Boolean)
 
 fun CardFlowRow.toFlows() = CardFlows(
     incomeMinor, expenseMinor, transferOutMinor, transferInMinor, rowsWithoutRate, convertedRows,
+    adjustmentMinor, provisionalRows,
 )
 
 class CardRepository(
@@ -36,6 +53,8 @@ class CardRepository(
     private val txDao: TransactionDao,
     private val rateDao: ExchangeRateDao,
     private val settings: SettingsRepository,
+    private val db: PaySpyDatabase,
+    private val clock: Clock,
 ) {
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeWithBalances(): Flow<List<CardBalance>> =
@@ -44,7 +63,7 @@ class CardRepository(
             else combine(cards.map { card ->
                 txDao.observeCardFlows(card.id).map { row ->
                     val f = row.toFlows()
-                    CardBalance(card, BalanceCalculator.balance(card.initialBalanceMinor, f), f.rowsWithoutRate, f.convertedRows)
+                    CardBalance(card, BalanceCalculator.balance(card.initialBalanceMinor, f), f.rowsWithoutRate, f.convertedRows, f.provisionalRows, row.lastAdjustmentAt)
                 }
             }) { it.toList() }
         }
@@ -80,5 +99,25 @@ class CardRepository(
         require(name.isNotBlank()) { "Názov karty nesmie byť prázdny." }
         val c = requireNotNull(cardDao.getById(id)) { "Karta neexistuje." }
         cardDao.update(c.copy(name = name.trim(), bank = bank.trim(), initialBalanceMinor = initialBalanceMinor))
+    }
+
+    /** Design 1.4, 6.9: stores `real - calculated` as one ADJUSTMENT row in the card's own currency. */
+    suspend fun correctBalance(cardId: Long, realBalanceMinor: Long): CorrectionResult = db.withTransaction {
+        val card = requireNotNull(cardDao.getById(cardId)) { "Karta neexistuje." }
+        val flows = txDao.cardFlows(cardId).toFlows()
+        val calculated = BalanceCalculator.balance(card.initialBalanceMinor, flows)
+        if (flows.rowsWithoutRate > 0 || flows.provisionalRows > 0) {
+            return@withTransaction CorrectionResult.RatesPending(flows.rowsWithoutRate, flows.provisionalRows)
+        }
+        val adjustment = Math.subtractExact(realBalanceMinor, calculated)
+        if (adjustment == 0L) return@withTransaction CorrectionResult.NoDifference
+        val now = clock.millis()
+        val id = txDao.insert(
+            TransactionEntity(
+                type = TxType.ADJUSTMENT, source = TxSource.MANUAL, occurredAt = now, createdAt = now,
+                cardId = cardId, amountMinor = adjustment, currency = card.currency,
+            ),
+        )
+        CorrectionResult.Saved(id, adjustment, card.currency)
     }
 }

@@ -164,7 +164,7 @@ fun PaySpyNavHost() {
             }
             composable(Tab.CARDS.route) {
                 val vm: CardsViewModel = viewModel(
-                    factory = viewModelFactory { initializer { CardsViewModel(container.cardRepository) } },
+                    factory = viewModelFactory { initializer { CardsViewModel(container.cardRepository, container.clock) } },
                 )
                 CardsScreen(
                     vm,

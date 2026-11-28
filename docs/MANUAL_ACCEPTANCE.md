@@ -59,6 +59,21 @@ Steps:
 
 Pass: for each of the three days the stored rate equals the `rate` from the browser rounded to 4 decimals, or, if NBU returns an empty list for that day, the editor shows the date of the earlier day whose rate was used and that rate equals the browser value for that earlier date. The amount in the base currency equals the UAH amount divided by the rate (rounded to cents) and is shown with "~".
 
+## M-10 – Balance correction on the phone (F10-12)
+
+Base currency EUR, card Tatra (EUR) with initial balance 100,00 and no other rows (use a fresh card if needed), so the calculated balance is 100,00 €.
+
+Steps:
+1. Open Karty and find Tatra. It shows 100,00 € and no "Posledná korekcia" line.
+2. Tap "Opraviť zostatok" on Tatra. The dialog shows "Vypočítaný zostatok: 100,00 €".
+3. Type 90,00 in "Skutočný zostatok z banky". Check the preview.
+4. Tap Uložiť.
+5. Open Transakcie for the current month: the row "Korekcia zostatku: Tatra" with the badge "Korekcia zostatku" and the amount "−10,00 €" is listed. Open it: it is read-only and offers only Vymazať. Do not delete it yet.
+6. Back in Karty, tap "Opraviť zostatok" again and type 90,00: a snackbar "Zostatok sedí" appears and no new row is created.
+7. Clean up: in Transakcie open the correction row, tap Vymazať and confirm. Karty shows 100,00 € again and no "Posledná korekcia" line.
+
+Pass: in step 3 the preview reads "Rozdiel: −10,00 €". After step 4 a snackbar "Zostatok opravený o −10,00 €" appears, Tatra shows 90,00 € and "Posledná korekcia:" shows today's date (for example 23. 11. 2026). Prehľad for the month is unchanged (no income or expense from the correction). After step 7 the balance is 100,00 € again.
+
 ## M-11 – Balance colours in Prehľad (F6-01…F6-03)
 
 Uses a past month with no rows, so the numbers are exact. Base currency EUR, card Tatra (EUR).

@@ -135,6 +135,37 @@ class PaySpyDatabaseTest {
         assertEquals(162_000L, dao.observeCardFlows(uahCard).first().expenseMinor)
     }
 
+    @Test fun `card flow query sums ADJUSTMENT rows and counts provisional and no-rate rows`() = runBlocking {
+        val tatra = TestDb.addCard(db, "Tatra", Currency.EUR)
+        val mono = TestDb.addCard(db, "mono", Currency.UAH)
+        val cat = TestDb.categoryId(db, "Potraviny")
+        val dao = db.transactionDao()
+        dao.insert(tx(TxType.ADJUSTMENT, -1000, cardId = tatra, at = t + 10))
+        dao.insert(tx(TxType.ADJUSTMENT, 350, cardId = tatra, at = t + 20))
+        dao.insert(tx(TxType.ADJUSTMENT, 777, Currency.UAH, cardId = mono, at = t + 99))
+        dao.insert(tx(TxType.EXPENSE, 1240, cardId = tatra, categoryId = cat, eur = 1240, uah = 62_000))
+        dao.insert(tx(TxType.EXPENSE, 100_000, Currency.UAH, cardId = tatra, categoryId = cat, eur = 2000, uah = 100_000, rate = 500_000)
+            .copy(rateProvisional = true))
+        dao.insert(tx(TxType.EXPENSE, 100_000, Currency.UAH, cardId = tatra, categoryId = cat, uah = 100_000))
+        val a = dao.cardFlows(tatra)
+        assertEquals(-650L, a.adjustmentMinor)
+        assertEquals(1, a.provisionalRows)
+        assertEquals(1, a.rowsWithoutRate)
+        assertEquals(3240L, a.expenseMinor)
+        assertEquals(1, a.convertedRows)
+        assertEquals(t + 20, a.lastAdjustmentAt)
+        val o = dao.observeCardFlows(tatra).first()
+        assertEquals(a, o)
+        val m = dao.cardFlows(mono)
+        assertEquals(777L, m.adjustmentMinor)
+        assertEquals(0, m.provisionalRows)
+        assertEquals(0L, m.expenseMinor)
+        assertEquals(t + 99, m.lastAdjustmentAt)
+        val none = dao.cardFlows(12345)
+        assertEquals(0L, none.adjustmentMinor)
+        assertEquals(null, none.lastAdjustmentAt)
+    }
+
     private val CardFlowZero = listOf(0L, 0L, 0L, 0L)
 
     @Test fun `month sums exclude NULL snapshots and other months`() = runBlocking {

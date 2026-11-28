@@ -24,7 +24,10 @@ import sk.payspy.domain.Currency
 import sk.payspy.domain.TxSource
 import sk.payspy.domain.TxType
 
-enum class EditorMode { NEW, EDIT, COMPLETE_UNRECOGNIZED }
+enum class EditorMode { NEW, EDIT, COMPLETE_UNRECOGNIZED, ADJUSTMENT }
+
+/** Read-only view of an ADJUSTMENT row (D17): only deleting is possible. */
+data class AdjustmentInfo(val cardName: String?, val amountMinor: Long, val currency: Currency, val occurredAt: Long)
 
 /** Inline validation errors; the screen maps them to Slovak strings. */
 enum class EditorError { AMOUNT_INVALID, CARD_REQUIRED, TRANSFER_CARD_REQUIRED, TRANSFER_SAME_CARD, TRANSFER_AMOUNT_INVALID, SAVE_FAILED }
@@ -59,6 +62,7 @@ data class EditorUiState(
     /** Stored rate of an existing EXPENSE/INCOME row; null = show "bez kurzu" (only when [showRate]). */
     val rate: RateInfo? = null,
     val showRate: Boolean = false,
+    val adjustment: AdjustmentInfo? = null,
     val cards: List<CardEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
     val saving: Boolean = false,
@@ -123,6 +127,13 @@ class TransactionEditorViewModel(
         }
         val t = w.tx
         source = t.source
+        if (t.type == TxType.ADJUSTMENT) {
+            state.value = state.value.copy(
+                loading = false, mode = EditorMode.ADJUSTMENT,
+                adjustment = AdjustmentInfo(w.cardName, t.amountMinor!!, t.currency!!, t.occurredAt),
+            )
+            return
+        }
         val unrecognized = t.type == TxType.UNRECOGNIZED
         val date = java.time.Instant.ofEpochMilli(t.occurredAt).atZone(clock.zone).toLocalDate()
         val type = if (unrecognized) TxType.EXPENSE else t.type
